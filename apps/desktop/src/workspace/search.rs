@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use project::{FileMatches, LINE_LIMIT};
 
-use super::places;
+use super::{dialog, places};
 use crate::editor::{Jump, Place};
 
 // Every keystroke would otherwise read the whole folder.
@@ -91,22 +91,23 @@ impl Focusable for TextSearch {
 impl Render for TextSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let confirm = window.listener_for(&cx.entity(), |this, index: &IndexPath, _, cx| {
+            // What is listed until then was found for the previous query.
+            if this.state.read(cx).is_loading() {
+                return;
+            }
             if let Some((path, found)) = places::place(&this.root, &this.found, index) {
                 let place = Some(Place::Bytes(found));
                 cx.emit(Jump { path, place });
             }
         });
-        let command = Command::new(&self.state)
+        let command = dialog::list(&self.state, window, cx)
             .placeholder("Search in folder")
             .empty(|state, _, cx| {
                 let searched = !state.query(cx).is_empty();
                 let note = searched.then_some("No results found.");
                 div().py_6().text_center().text_sm().children(note)
             })
-            .bordered(false)
-            .rounded(cx.theme().radius_lg)
             .filterable(false)
-            .max_h(px(420.0))
             .on_query(cx.listener(|this, query: &str, window, cx| this.run(query, window, cx)))
             .on_confirm(move |index, window, cx| confirm(&index, window, cx));
         let groups = self.found.iter().map(places::group);

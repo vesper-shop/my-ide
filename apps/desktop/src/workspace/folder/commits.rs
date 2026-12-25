@@ -23,7 +23,7 @@ impl Folder {
     }
 
     pub(super) fn show_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(changes) = self.changes.clone() {
+        if let Some(changes) = self.repository_changes(window, cx) {
             self.sidebar_shown = true;
             self.show_page(Page::Changes(changes), window, cx);
         }
@@ -115,6 +115,7 @@ impl Folder {
             let choices = stashes.into_iter().map(|stash| Choice {
                 name: stash.subject.into(),
                 note: stash.age.into(),
+                is_current: false,
                 value: stash.id,
             });
             let restore = |this: &mut Self, id: String, window: &mut _, cx: &mut Context<Self>| {

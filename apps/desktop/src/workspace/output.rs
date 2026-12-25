@@ -18,24 +18,21 @@ pub struct Output {
     target: Option<Target>,
     status: SharedString,
     text: Entity<EditorState>,
+    is_following: bool,
+    /// The size of the text when the last lines came.
+    size: Size<Pixels>,
     process: Option<Process>,
     running: Task<()>,
 }
 
 impl Output {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let text = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .line_number(false)
-                .folding(false)
-                .indent_guides(false)
-                .soft_wrap(true)
-                .scroll_beyond_last_line(Some(0))
-        });
         Self {
             target: None,
             status: "".into(),
-            text,
+            text: empty_text(window, cx),
+            is_following: true,
+            size: Size::default(),
             process: None,
             running: Task::ready(()),
         }
@@ -78,8 +75,8 @@ impl Output {
         cx: &mut Context<Self>,
     ) -> Option<Receiver<Event>> {
         cx.notify();
-        self.text
-            .update(cx, |text, cx| text.set_value("", window, cx));
+        self.text = empty_text(window, cx);
+        self.is_following = true;
         match Process::start(target) {
             Ok((process, events)) => {
                 self.status = "Running".into();
@@ -112,24 +109,54 @@ impl Output {
 
     fn append(&mut self, lines: String, window: &mut Window, cx: &mut Context<Self>) {
         self.text.update(cx, |text, cx| {
+            // Resizing moves the end out of view too, but then nobody scrolled away from it.
+            let size = std::mem::replace(&mut self.size, text.input_bounds().size);
+            if size == self.size {
+                self.is_following = is_at_end(text);
+            }
+
+            let mut selection = text.selected_range();
+            let mut scroll = text.scroll_y_f64();
             let end = text.text().len();
-            let (selection, scroll) = (text.selected_range(), text.scroll_offset());
             text.set_selected_range(end..end, cx);
             text.insert(lines, window, cx);
             let count = text.text().lines_len();
             if count > 2 * LINE_LIMIT {
-                let kept = text.text().line_start_offset(count - LINE_LIMIT);
-                let kept = text.text().slice(kept..).to_string();
-                let end = kept.len();
-                text.set_value(kept, window, cx);
-                text.set_selected_range(end..end, cx);
-            } else if selection != (end..end) {
-                // Someone is reading or copying what came before.
-                text.set_selected_range(selection, cx);
-                text.set_scroll_offset(scroll, cx);
+                let first = count - LINE_LIMIT;
+                let removed = text.text().line_start_offset(first);
+                let rows = text.display_map().buffer_line_to_display_row(first);
+                let height = text.line_height().unwrap_or_default() * rows;
+                text.set_selected_range(0..removed, cx);
+                text.replace("", window, cx);
+                selection.start = selection.start.saturating_sub(removed);
+                selection.end = selection.end.saturating_sub(removed);
+                scroll += height.as_f32() as f64;
             }
+            if self.is_following && selection.is_empty() {
+                let end = text.text().len();
+                selection = end..end;
+                scroll = f32::MIN.into();
+            }
+            text.set_selected_range(selection, cx);
+            text.set_scroll_y_f64(scroll, cx);
         });
     }
+}
+
+fn empty_text(window: &mut Window, cx: &mut Context<Output>) -> Entity<EditorState> {
+    cx.new(|cx| {
+        EditorState::new(window, cx)
+            .line_number(false)
+            .folding(false)
+            .indent_guides(false)
+            .soft_wrap(true)
+            .scroll_beyond_last_line(Some(0))
+    })
+}
+
+fn is_at_end(text: &EditorState) -> bool {
+    let height = text.input_bounds().size.height.as_f32() as f64;
+    text.content_height_f64() + text.scroll_y_f64() - height < 1.0
 }
 
 fn ending(status: std::io::Result<ExitStatus>) -> String {
@@ -188,5 +215,12 @@ impl Output {
 
     pub fn text(&self, cx: &App) -> String {
         self.text.read(cx).text().to_string()
+    }
+
+    pub fn visible_lines(&self, cx: &App) -> Vec<String> {
+        let text = self.text.read(cx);
+        let rows = text.visible_row_range().unwrap();
+        let lines = rows.map(|row| text.text().slice_line(row).to_string());
+        lines.collect()
     }
 }

@@ -1,6 +1,7 @@
 mod changed_file;
 mod changes;
 mod history;
+mod message;
 mod patch;
 
 pub use self::changes::Changes;

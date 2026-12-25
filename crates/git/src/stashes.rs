@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Result, bail};
 
 use crate::Repository;
 use crate::repository::output;
@@ -7,12 +7,15 @@ use crate::repository::output;
 pub struct Stash {
     pub id: String,
     pub subject: String,
-    /// How long ago it was made, in words.
     pub age: String,
 }
 
 impl Repository {
     pub fn stash(&self) -> Result<()> {
+        // Git reports success without a stash.
+        if self.status()?.changes.is_empty() {
+            bail!("There are no changes to stash.");
+        }
         let mut stash = self.working();
         output(stash.args(["stash", "push", "--quiet", "--include-untracked"])).map(drop)
     }

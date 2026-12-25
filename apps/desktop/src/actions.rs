@@ -8,6 +8,7 @@ actions!(
         Open,
         SwitchProject,
         Save,
+        Reveal,
         CloseTab,
         NextTab,
         PreviousTab,
@@ -42,65 +43,90 @@ actions!(
         RunTarget,
         Stop,
         ToggleOutput,
+        CheckForUpdates,
         Quit
     ]
 );
 
+pub const REVEAL: &str = if cfg!(target_os = "macos") {
+    "Reveal in Finder"
+} else if cfg!(windows) {
+    "Show in File Explorer"
+} else {
+    "Show in File Manager"
+};
+
+macro_rules! primary {
+    ($keys:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $keys)
+        } else {
+            concat!("ctrl-", $keys)
+        }
+    };
+}
+
 pub fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("cmd-o", Open, None),
-        KeyBinding::new("cmd-alt-o", SwitchProject, None),
-        KeyBinding::new("cmd-s", Save, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new(primary!("o"), Open, None),
+        KeyBinding::new(primary!("alt-o"), SwitchProject, None),
+        KeyBinding::new(primary!("s"), Save, None),
+        KeyBinding::new(primary!("w"), CloseTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
-        KeyBinding::new("cmd-shift-]", NextTab, None),
-        KeyBinding::new("cmd-shift-[", PreviousTab, None),
-        KeyBinding::new("cmd-shift-o", GoToFile, None),
-        KeyBinding::new("cmd-p", GoToFile, None),
-        KeyBinding::new("cmd-l", GoToLine, None),
-        KeyBinding::new("cmd-shift-f", SearchFolder, None),
-        KeyBinding::new("cmd-b", GoToDefinition, Some("Input")),
+        // GPUI reports the symbol that Shift types, without Shift.
+        KeyBinding::new(primary!("}"), NextTab, None),
+        KeyBinding::new(primary!("{"), PreviousTab, None),
+        KeyBinding::new(primary!("shift-o"), GoToFile, None),
+        KeyBinding::new(primary!("p"), GoToFile, None),
+        KeyBinding::new(primary!("l"), GoToLine, None),
+        KeyBinding::new(primary!("shift-f"), SearchFolder, None),
+        KeyBinding::new(primary!("b"), GoToDefinition, Some("Input")),
         KeyBinding::new("alt-f7", FindUsages, None),
-        KeyBinding::new("cmd-f12", FileStructure, None),
-        KeyBinding::new("cmd-[", Back, None),
-        KeyBinding::new("cmd-]", Forward, None),
+        KeyBinding::new(primary!("f12"), FileStructure, None),
+        KeyBinding::new(primary!("["), Back, None),
+        KeyBinding::new(primary!("]"), Forward, None),
         // The editor binds these keys to its replace panel, which its find panel also opens, and
         // to the indentation, which Tab changes as well.
-        KeyBinding::new("cmd-shift-f", SearchFolder, Some("Input")),
-        KeyBinding::new("cmd-[", Back, Some("Input")),
-        KeyBinding::new("cmd-]", Forward, Some("Input")),
-        KeyBinding::new("cmd-/", ToggleSource, None),
-        KeyBinding::new("cmd-1", ToggleSidebar, None),
-        KeyBinding::new("cmd-k", ToggleChanges, None),
-        KeyBinding::new("cmd-enter", Commit, Some("Changes")),
-        KeyBinding::new("cmd-enter", Commit, Some("Changes > Input")),
-        KeyBinding::new("cmd-alt-z", Discard, None),
-        KeyBinding::new("cmd-alt-t", Fetch, None),
-        KeyBinding::new("cmd-t", Pull, None),
-        KeyBinding::new("cmd-shift-k", Push, None),
-        KeyBinding::new("ctrl-shift-`", ShowBranches, None),
-        KeyBinding::new("cmd-9", ShowHistory, None),
-        KeyBinding::new("cmd-alt-9", ShowFileHistory, None),
+        KeyBinding::new(primary!("shift-f"), SearchFolder, Some("Input")),
+        KeyBinding::new(primary!("["), Back, Some("Input")),
+        KeyBinding::new(primary!("]"), Forward, Some("Input")),
+        KeyBinding::new(primary!("/"), ToggleSource, None),
+        KeyBinding::new(primary!("1"), ToggleSidebar, None),
+        KeyBinding::new(primary!("k"), ToggleChanges, None),
+        KeyBinding::new(primary!("enter"), Commit, Some("Changes")),
+        KeyBinding::new(primary!("enter"), Commit, Some("Changes > Input")),
+        KeyBinding::new(primary!("alt-z"), Discard, None),
+        KeyBinding::new(primary!("alt-t"), Fetch, None),
+        KeyBinding::new(primary!("t"), Pull, None),
+        KeyBinding::new(primary!("shift-k"), Push, None),
+        KeyBinding::new("ctrl-~", ShowBranches, None),
+        KeyBinding::new(primary!("9"), ShowHistory, None),
+        KeyBinding::new(primary!("alt-9"), ShowFileHistory, None),
         KeyBinding::new("up", SelectUp, Some("History > Input")),
         KeyBinding::new("down", SelectDown, Some("History > Input")),
         KeyBinding::new("f7", NextChange, None),
         KeyBinding::new("shift-f7", PreviousChange, None),
-        KeyBinding::new("cmd-\\", ToggleSplit, None),
+        KeyBinding::new(primary!("\\"), ToggleSplit, None),
         KeyBinding::new("ctrl-r", Run, None),
         KeyBinding::new("ctrl-alt-r", RunTarget, None),
-        KeyBinding::new("cmd-f2", Stop, None),
-        KeyBinding::new("cmd-4", ToggleOutput, None),
-        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new(primary!("f2"), Stop, None),
+        KeyBinding::new(primary!("4"), ToggleOutput, None),
+        KeyBinding::new(primary!("q"), Quit, None),
         // The tree handles this action but leaves the key to the application.
         KeyBinding::new("enter", Confirm { secondary: false }, Some("Tree")),
     ]);
     cx.set_menus([
-        Menu::new("IDE").items([MenuItem::action("Quit IDE", Quit)]),
+        Menu::new("IDE").items([
+            MenuItem::action("Check for Updates…", CheckForUpdates),
+            MenuItem::separator(),
+            MenuItem::action("Quit IDE", Quit),
+        ]),
         Menu::new("File").items([
             MenuItem::action("Open…", Open),
             MenuItem::action("Switch Project…", SwitchProject),
             MenuItem::action("Save", Save),
+            MenuItem::action(REVEAL, Reveal),
             MenuItem::separator(),
             MenuItem::action("Close Tab", CloseTab),
         ]),
@@ -147,7 +173,7 @@ pub fn init(cx: &mut App) {
         Menu::new("View").items([
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
             MenuItem::action("Toggle Output", ToggleOutput),
-            MenuItem::action("Edit or Read Markdown", ToggleSource),
+            MenuItem::action("Show Source or Preview", ToggleSource),
             MenuItem::action("Toggle Side-by-Side Diff", ToggleSplit),
             MenuItem::separator(),
             MenuItem::action("Next Tab", NextTab),

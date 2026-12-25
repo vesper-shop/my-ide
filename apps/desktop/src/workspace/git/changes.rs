@@ -99,7 +99,7 @@ impl Changes {
                                 .update(cx, |patch, cx| patch.show(None, files, cx));
                         }
                     }
-                    Err(error) => this.problem = Some(error.to_string().into()),
+                    Err(error) => this.problem = Some(format!("{error:#}").into()),
                 }
                 cx.notify();
             })
@@ -193,10 +193,11 @@ impl Changes {
             }))
     }
 
-    fn render_rows(&mut self, rows: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_rows(&mut self, rows: Range<usize>, cx: &mut Context<Self>) -> Vec<Div> {
         let changes = self.status.changes[rows].to_vec();
         let rows = changes.iter();
-        rows.map(|change| self.render_row(change, cx).into_any_element())
+        // The list lays out a row as wide as its content.
+        rows.map(|change| div().w_full().child(self.render_row(change, cx)))
             .collect()
     }
 

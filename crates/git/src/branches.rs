@@ -10,7 +10,6 @@ pub struct Branch {
     pub name: String,
     /// The name with that of its remote, if it is only there.
     pub reference: String,
-    /// How long ago its last commit was made, in words.
     pub age: String,
     pub is_current: bool,
 }
@@ -57,6 +56,12 @@ impl Repository {
 
     pub fn switch(&self, branch: &str) -> Result<()> {
         output(self.working().args(["switch", "--quiet", branch])).map(drop)
+    }
+
+    /// By its short name, Git refuses a branch that more than one remote has.
+    pub fn track(&self, reference: &str) -> Result<()> {
+        let track = ["switch", "--quiet", "--track", reference];
+        output(self.working().args(track)).map(drop)
     }
 
     pub fn create_branch(&self, name: &str) -> Result<()> {

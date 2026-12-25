@@ -13,7 +13,8 @@ before size, weight or color do.
   change has a color, and what Git ignores is dimmed.
 - **Code:** 13 px, across the page. A thin mark beside a line shows that it changed.
 - **Markdown:** rendered, at 16 px on 28 px lines, in a column of 640 px: 40 Chinese characters. A heading
-  is closer to its own text than to the text above. One button in the corner switches to the source.
+  is closer to its own text than to the text above. One button in the corner switches to the
+  same place in the source.
 - **Git:** the history takes the place of the files: first what is not committed, then the commits, each with
   its files under it. The page shows the diff.
 - **Dialogs:** one kind of list for files, text, names, projects, branches and what can run.

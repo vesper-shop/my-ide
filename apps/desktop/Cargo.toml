@@ -7,15 +7,25 @@ rust-version.workspace = true
 [dependencies]
 anyhow.workspace = true
 async-channel.workspace = true
+cargo-packager-updater.workspace = true
 dirs.workspace = true
+dunce.workspace = true
+futures.workspace = true
 git.workspace = true
 gpui-kit.workspace = true
+image.workspace = true
 lsp-types.workspace = true
+percent-encoding.workspace = true
 project.workspace = true
+reqwest.workspace = true
 runner.workspace = true
 serde_json.workspace = true
 symbols.workspace = true
+tokio.workspace = true
 url.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
 
 [features]
 # Development only: `GPUI_KIT_DRIVER=stdin` takes commands for the running window from stdin.
@@ -28,3 +38,16 @@ tempfile.workspace = true
 [[test]]
 name = "e2e"
 required-features = ["driver"]
+
+[package.metadata.packager]
+product-name = "IDE"
+identifier = "me.you-find.ide"
+description = "A small app for reading code"
+icons = ["bundle/icon.png", "bundle/icon.ico"]
+authors = ["vesper-shop"]
+publisher = "vesper-shop"
+out-dir = "../../target/release/bundle"
+
+[package.metadata.packager.deb]
+package-name = "my-ide"
+depends = ["fonts-dejavu-core", "libfontconfig1", "libvulkan1 | libegl1", "libxkbcommon-x11-0"]

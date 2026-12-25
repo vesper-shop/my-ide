@@ -3,11 +3,14 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use git::{Commit, Kind, Repository};
+use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::{SelectDown, SelectUp};
 use gpui_kit::component::diff::{DiffFile, DiffFileStatus};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::{ActiveTheme, VirtualListScrollHandle, v_flex, v_virtual_list};
+use gpui_kit::component::{
+    ActiveTheme, Icon, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list,
+};
 use gpui_kit::*;
 
 use super::Patch;
@@ -25,6 +28,7 @@ pub struct History {
     current: Option<String>,
     revisions: Vec<Revision>,
     selected: usize,
+    is_folded: bool,
     rows: Vec<Row>,
     row_sizes: Rc<Vec<Size<Pixels>>>,
     query: Entity<InputState>,
@@ -80,20 +84,20 @@ impl History {
             None => "Search history".into(),
         };
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        cx.subscribe(&query, |this, _, event, cx| {
-            if let InputEvent::Change = event {
-                this.arrange(cx);
-            }
+        cx.subscribe(&query, |this, _, event, cx| match event {
+            InputEvent::Change => this.arrange(cx),
+            InputEvent::PressEnter { .. } => this.toggle_files(cx),
+            _ => {}
         })
         .detach();
-        let current = current.and_then(|file| file.strip_prefix(repository.root()).ok());
-        let current = current.map(|file| file.to_string_lossy().into_owned());
+        let current = current.and_then(|file| project::relative(repository.root(), file));
         let mut history = Self {
             repository,
             file,
             current,
             revisions: Vec::new(),
             selected: 0,
+            is_folded: false,
             rows: Vec::new(),
             row_sizes: Rc::default(),
             query,
@@ -161,7 +165,7 @@ impl History {
     }
 
     fn fail(&mut self, error: anyhow::Error, cx: &mut Context<Self>) {
-        self.problem = Some(error.to_string().into());
+        self.problem = Some(format!("{error:#}").into());
         cx.notify();
     }
 
@@ -216,7 +220,8 @@ impl History {
             }
             self.rows.push(Row::Revision(i));
             // The patch still shows the previous revision while Git reads this one.
-            if i == self.selected && is_same(patch.commit(), revision.commit()) {
+            let is_open = i == self.selected && !self.is_folded;
+            if is_open && is_same(patch.commit(), revision.commit()) {
                 let files = 0..patch.files(cx).len();
                 self.rows.extend(files.map(Row::File));
             }
@@ -227,6 +232,11 @@ impl History {
         });
         self.row_sizes = Rc::new(sizes.collect());
         cx.notify();
+    }
+
+    fn toggle_files(&mut self, cx: &mut Context<Self>) {
+        self.is_folded = !self.is_folded;
+        self.arrange(cx);
     }
 
     fn listed(&self) -> impl DoubleEndedIterator<Item = usize> {
@@ -254,13 +264,31 @@ impl History {
         let (title, note) = match &self.revisions[index] {
             Revision::Uncommitted(count) => ("Uncommitted changes".into(), file_count(*count)),
             Revision::Commit(commit) => (
-                SharedString::from(&commit.subject),
+                SharedString::from(commit.subject.replace('`', "")),
                 format!("{}, {}", commit.author, commit.age),
             ),
         };
         let (is_selected, theme) = (index == self.selected, cx.theme());
+        let text = v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(div().truncate().text_sm().child(title.clone()))
+            .child(
+                div()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(note),
+            );
+        let arrow = is_selected.then(|| {
+            let arrow = Icon::new(match self.is_folded {
+                true => IconName::ChevronRight,
+                false => IconName::ChevronDown,
+            });
+            arrow.size_4().text_color(theme.muted_foreground)
+        });
         ListItem::new(("revision", index))
-            .accessibility_label(title.clone())
+            .accessibility_label(title)
             .selected(is_selected)
             .h(px(48.0))
             .mx_2()
@@ -270,15 +298,14 @@ impl History {
                 true => theme.foreground,
                 false => theme.sidebar_foreground,
             })
-            .child(div().truncate().text_sm().child(title))
-            .child(
-                div()
-                    .truncate()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(note),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.select(index, cx)))
+            .child(h_flex().gap_2().child(text).children(arrow))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if index != this.selected {
+                    this.select(index, cx);
+                } else if event.click_count() == 1 {
+                    this.toggle_files(cx);
+                }
+            }))
     }
 
     fn render_file(&self, index: usize, cx: &mut Context<Self>) -> ListItem {
@@ -336,10 +363,15 @@ impl Render for History {
             .mb_2()
             .rounded(cx.theme().radius)
             .bg(cx.theme().background)
-            .child(Input::new(&self.query).appearance(false));
-        let problem = self.problem.clone().map(|problem| {
-            let problem = div().px_4().py_2().text_sm().child(problem);
-            problem.text_color(cx.theme().muted_foreground)
+            .child(Input::new(&self.query).appearance(false).cleanable(true));
+        let is_empty = self.reading.is_ready() && self.rows.is_empty();
+        let empty = is_empty.then(|| match self.revisions.is_empty() {
+            true => "No commits".into(),
+            false => "No matching commits".into(),
+        });
+        let note = self.problem.clone().or(empty).map(|note| {
+            let note = div().px_4().py_2().text_sm().child(note);
+            note.text_color(cx.theme().muted_foreground)
         });
         let rows = v_virtual_list(
             cx.entity(),
@@ -353,7 +385,7 @@ impl Render for History {
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .child(query)
-            .children(problem)
+            .children(note)
             .child(
                 div()
                     .flex_1()

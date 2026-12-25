@@ -7,7 +7,6 @@ use serde_json::Value;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// The built application, driven through `gpui_kit::driver`.
 pub struct App {
     process: Child,
     commands: ChildStdin,
@@ -55,11 +54,7 @@ impl App {
         }
     }
 
-    pub fn title(&mut self) -> String {
-        let windows = self.send("windows");
-        windows["windows"][0]["title"].as_str().unwrap().to_string()
-    }
-
+    #[cfg(not(target_os = "linux"))]
     pub fn screenshot(&mut self, path: &Path) -> Vec<u8> {
         self.send(&format!("screenshot '{}'", path.display()));
         std::fs::read(path).unwrap()

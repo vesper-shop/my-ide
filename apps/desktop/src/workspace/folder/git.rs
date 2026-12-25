@@ -44,6 +44,18 @@ impl Folder {
         }
     }
 
+    pub(super) fn repository_changes(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Entity<Changes>> {
+        if self.changes.is_none() {
+            let note = Notification::new().message("This folder is not in a Git repository.");
+            window.push_notification(note, cx);
+        }
+        self.changes.clone()
+    }
+
     pub(super) fn git_task<T: Send + 'static>(
         &mut self,
         window: &mut Window,
@@ -51,9 +63,8 @@ impl Folder {
         work: impl FnOnce(&Repository) -> anyhow::Result<T> + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let Some(changes) = &self.changes else {
-            let note = Notification::new().message("This folder is not in a Git repository.");
-            return window.push_notification(note, cx);
+        let Some(changes) = self.repository_changes(window, cx) else {
+            return;
         };
         let result = changes.update(cx, |changes, cx| changes.work(work, cx));
         cx.spawn_in(window, async move |this, cx| {
@@ -61,7 +72,7 @@ impl Folder {
             this.update_in(cx, |this, window, cx| match result {
                 Ok(value) => done(this, value, window, cx),
                 Err(error) => {
-                    let error = Notification::error(error.to_string());
+                    let error = Notification::error(format!("{error:#}"));
                     window.push_notification(error.title("Git"), cx);
                     // What failed halfway can have changed the files.
                     this.reload(window, cx);
@@ -121,7 +132,10 @@ impl Folder {
         };
         let icon = IconName::GitBranch;
         let branch = tool("branch", icon, "Switch branch", &ShowBranches);
-        let branch = branch.label(status.branch.clone()).loading(is_busy);
+        let branch = branch
+            .label(status.branch.clone())
+            .max_w_full()
+            .loading(is_busy);
         let pull = tool("pull", IconName::ArrowDown, "Pull", &Pull).disabled(is_busy);
         let push = tool("push", IconName::ArrowUp, "Push", &Push).disabled(is_busy);
         let icon = IconName::FileDiff;

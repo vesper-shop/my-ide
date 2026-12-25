@@ -10,7 +10,8 @@ use crate::workspace::choices::{Choice, choose};
 
 #[derive(Clone)]
 enum Destination {
-    Existing(String),
+    Local(String),
+    Remote(String),
     New(String),
 }
 
@@ -48,6 +49,7 @@ impl Folder {
         let choices = integrations.map(|(name, note, value)| Choice {
             name: name.into(),
             note: note.into(),
+            is_current: false,
             value,
         });
         let title = "You and the remote both have new commits";
@@ -123,20 +125,26 @@ impl Folder {
             window,
             cx,
             Repository::branches,
-            |_, branches, window, cx| {
+            |_, mut branches, window, cx| {
+                branches.sort_by_key(|branch| !branch.is_current);
                 let choices = branches.into_iter().map(|branch| Choice {
                     note: note(&branch),
+                    is_current: branch.is_current,
                     name: branch.name.clone().into(),
-                    value: Destination::Existing(branch.name),
+                    value: match branch.is_local() {
+                        true => Destination::Local(branch.name),
+                        false => Destination::Remote(branch.reference),
+                    },
                 });
                 let typed = |name: &str| Choice {
                     name: format!("New branch “{name}”").into(),
                     note: SharedString::default(),
+                    is_current: false,
                     value: Destination::New(name.into()),
                 };
                 let choices = choices.collect();
                 choose(
-                    "Switch branch",
+                    "Switch to or create a branch",
                     choices,
                     Some(typed),
                     Self::switch,
@@ -149,7 +157,8 @@ impl Folder {
 
     fn switch(&mut self, branch: Destination, window: &mut Window, cx: &mut Context<Self>) {
         let switch = move |repository: &Repository| match branch {
-            Destination::Existing(name) => repository.switch(&name),
+            Destination::Local(name) => repository.switch(&name),
+            Destination::Remote(reference) => repository.track(&reference),
             Destination::New(name) => repository.create_branch(&name),
         };
         self.worktree_task(window, cx, switch, |_, (), _, _| {});
@@ -204,6 +213,7 @@ impl Folder {
                 let choices = others.map(|branch| Choice {
                     name: branch.name.clone().into(),
                     note: note(&branch),
+                    is_current: false,
                     value: branch,
                 });
                 choose(title, choices.collect(), None, chosen, window, cx);
@@ -213,10 +223,9 @@ impl Folder {
 }
 
 fn note(branch: &Branch) -> SharedString {
-    let Branch { reference, age, .. } = branch;
-    match (branch.is_current, branch.is_local()) {
-        (true, _) => format!("current, {age}").into(),
-        (false, true) => age.into(),
-        (false, false) => format!("{reference}, {age}").into(),
+    let age = &branch.age;
+    match branch.reference.strip_suffix(&format!("/{}", branch.name)) {
+        Some(remote) => format!("{remote}, {age}").into(),
+        None => age.into(),
     }
 }

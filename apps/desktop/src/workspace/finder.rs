@@ -1,10 +1,11 @@
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::command::{Command, CommandItem, CommandState};
+use gpui_kit::component::command::{CommandItem, CommandState};
 use gpui_kit::component::{ActiveTheme, Icon, h_flex};
 use gpui_kit::*;
 
+use super::dialog;
 use super::file_icon::file_icon;
 use crate::editor::{Jump, Place};
 
@@ -91,28 +92,21 @@ impl Focusable for FileFinder {
 impl Render for FileFinder {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let items = self.shown.iter().map(|path| {
-            let (folder, name) = match path.rsplit_once('/') {
-                Some((folder, name)) => (folder.to_string(), name.to_string()),
-                None => (String::new(), path.clone()),
-            };
+            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let (folder, name) = (SharedString::new(folder), SharedString::new(name));
             CommandItem::new().label(path.clone()).child(move |_, cx| {
-                let folder = div()
-                    .flex_1()
-                    .truncate()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(folder.clone());
                 let icon = Icon::new(file_icon(&name)).size_4();
                 h_flex()
                     .w_full()
                     .gap_2()
                     .child(icon.text_color(cx.theme().muted_foreground))
-                    .child(name.clone())
-                    .child(folder)
+                    .child(dialog::row(name.clone(), folder.clone(), cx).min_w_0())
             })
         });
         let query = self.state.read(cx).query(cx);
-        let search = (!query.is_empty() && !query.starts_with(':')).then(|| {
+        // While the files are read, Enter would take it for the best match.
+        let is_offered = !self.state.read(cx).is_loading();
+        let search = (is_offered && !query.is_empty() && !query.starts_with(':')).then(|| {
             let label = format!("Search “{query}” in the text of files");
             CommandItem::new().icon(IconName::Search).label(label)
         });
@@ -124,12 +118,9 @@ impl Render for FileFinder {
             let place = this.line.map(Place::Line);
             cx.emit(Jump { path, place });
         });
-        Command::new(&self.state)
+        dialog::list(&self.state, window, cx)
             .placeholder("Go to file, or :line")
-            .bordered(false)
-            .rounded(cx.theme().radius_lg)
             .filterable(false)
-            .max_h(px(420.0))
             .items(items.chain(search))
             .on_query(cx.listener(|this, query: &str, _, cx| this.find(query, cx)))
             .on_confirm(move |index, window, cx| confirm(&index.row, window, cx))

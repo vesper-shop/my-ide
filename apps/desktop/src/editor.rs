@@ -1,6 +1,11 @@
+mod anchors;
+mod document;
+mod file;
 mod indentation;
 mod language;
+mod marks;
 mod names;
+mod picture;
 mod prose;
 mod run_marks;
 
@@ -8,29 +13,25 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui_kit::component::highlighter::Language;
 use gpui_kit::component::input::{
-    self, EditorState, GutterColumn, GutterDecoration, GutterDecorationCollection, InputEvent,
-    InputHitArea, LineDecorationCollection, Position, RangeDecoration, RangeDecorationCollection,
-    RangeDecorationStyle, RopeExt as _,
+    self, EditorState, GutterColumn, GutterDecorationCollection, InputEvent,
+    LineDecorationCollection, Position, RangeDecorationCollection, RopeExt as _,
 };
-use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme, Rope, WindowExt};
+use gpui_kit::component::{ActiveTheme, Rope};
 use gpui_kit::*;
 use runner::Target;
 
+pub use self::document::Document;
+pub use self::file::Content;
 use self::names::NameLinks;
+pub use self::picture::Picture;
 use self::prose::Prose;
 use self::run_marks::RunMarks;
-use crate::theme;
 
 // Larger files are data rather than source, and are parsed again on every edit.
 const SOURCE_SIZE: usize = 512 * 1024;
-// The caret passes many names on its way.
-const PAUSE: Duration = Duration::from_millis(100);
-
 #[derive(Clone, PartialEq)]
 pub struct Jump {
     pub path: PathBuf,
@@ -41,43 +42,16 @@ pub struct Jump {
 pub enum Place {
     Line(usize),
     Bytes(Range<usize>),
-}
-
-pub struct File {
-    path: PathBuf,
-    name: SharedString,
-    text: String,
-    committed: Option<Arc<str>>,
-}
-
-impl File {
-    pub fn read(path: PathBuf) -> Result<Self, String> {
-        let Some(name) = path.file_name() else {
-            return Err("It is not a file.".into());
-        };
-        let name = name.to_string_lossy().into_owned().into();
-        let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
-        match String::from_utf8(bytes) {
-            Ok(text) => {
-                let repository = git::Repository::containing(&path);
-                let committed = repository.and_then(|repository| repository.committed(&path));
-                Ok(Self {
-                    path,
-                    name,
-                    text,
-                    committed: committed.map(Arc::from),
-                })
-            }
-            Err(_) => Err("It is not a UTF-8 text file.".into()),
-        }
-    }
+    Heading(String),
+    /// An offset in the source, to show in rendered Markdown.
+    Read(usize),
 }
 
 pub struct Editor {
     path: PathBuf,
     name: SharedString,
-    /// What Markdown shows until its source is asked for.
-    prose: Option<Entity<Prose>>,
+    /// What is shown until the source is asked for.
+    preview: Option<Preview>,
     is_source: bool,
     state: Entity<EditorState>,
     saved: Rope,
@@ -88,8 +62,15 @@ pub struct Editor {
     uses: RangeDecorationCollection,
     finding_uses: Task<()>,
     committed: Option<Arc<str>>,
+    is_committed_outdated: bool,
+    reading_committed: Task<()>,
     changes: GutterDecorationCollection,
     finding_changes: Task<()>,
+}
+
+enum Preview {
+    Prose(Entity<Prose>),
+    Picture(Entity<Picture>),
 }
 
 pub struct Saved;
@@ -103,20 +84,24 @@ impl EventEmitter<Jump> for Editor {}
 impl EventEmitter<Saved> for Editor {}
 
 impl Editor {
-    pub fn new(file: File, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let File {
-            path,
-            name,
-            text,
-            committed,
-        } = file;
+    pub fn new(path: PathBuf, text: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let name = SharedString::new(name);
         let language = Language::from_str(&language::of(&name));
         let is_markdown = language == Language::Markdown;
-        let prose = is_markdown.then(|| cx.new(|cx| Prose::new(&path, &text, cx)));
-        if let Some(prose) = &prose {
-            cx.subscribe(prose, |_, _, jump: &Jump, cx| cx.emit(jump.clone()))
+        let preview = if is_markdown {
+            let prose = cx.new(|cx| Prose::new(&path, text.clone(), cx));
+            cx.subscribe(&prose, |_, _, jump: &Jump, cx| cx.emit(jump.clone()))
                 .detach();
-        }
+            Some(Preview::Prose(prose))
+        } else if name.to_lowercase().ends_with(".svg") {
+            let picture = cx.new(|cx| Picture::new(drawing(&text), cx));
+            // The tabs show its size.
+            cx.observe(&picture, |_, _, cx| cx.notify()).detach();
+            Some(Preview::Picture(picture))
+        } else {
+            None
+        };
         let state = cx.new(|cx| {
             EditorState::new(window, cx)
                 .soft_wrap(is_markdown || language == Language::Plain)
@@ -132,7 +117,7 @@ impl Editor {
                 this.find_targets(cx);
                 this.find_uses(cx);
                 this.find_changes(cx);
-                this.update_prose(cx);
+                this.update_preview(cx);
                 cx.notify();
             }
         })
@@ -170,8 +155,8 @@ impl Editor {
         let mut editor = Self {
             path,
             name,
-            is_source: prose.is_none(),
-            prose,
+            is_source: preview.is_none(),
+            preview,
             saved: state.read(cx).text().clone(),
             state,
             is_dirty: false,
@@ -180,12 +165,13 @@ impl Editor {
             caret: 0,
             uses,
             finding_uses: Task::ready(()),
-            committed,
+            committed: None,
+            is_committed_outdated: true,
+            reading_committed: Task::ready(()),
             changes,
             finding_changes: Task::ready(()),
         };
         editor.find_targets(cx);
-        editor.find_changes(cx);
         editor
     }
 
@@ -205,43 +191,101 @@ impl Editor {
         &self.state
     }
 
-    pub fn is_markdown(&self) -> bool {
-        self.prose.is_some()
+    pub fn has_preview(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    fn shown_preview(&self) -> Option<&Preview> {
+        self.preview.as_ref().filter(|_| !self.is_source)
+    }
+
+    pub fn picture(&self) -> Option<&Entity<Picture>> {
+        match &self.preview {
+            Some(Preview::Picture(picture)) => Some(picture),
+            _ => None,
+        }
     }
 
     pub fn is_source(&self) -> bool {
         self.is_source
     }
 
-    pub fn toggle_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.prose.is_some() {
-            self.is_source = !self.is_source;
-            self.update_prose(cx);
-            window.focus(&self.focus_handle(cx), cx);
-            cx.notify();
+    pub fn place(&self, cx: &App) -> Option<Place> {
+        match self.shown_preview() {
+            Some(Preview::Prose(prose)) => prose.read(cx).top(cx).map(Place::Read),
+            Some(Preview::Picture(_)) => None,
+            None => Some(Place::Bytes(self.caret..self.caret)),
         }
     }
 
-    fn update_prose(&self, cx: &mut Context<Self>) {
-        if let Some(prose) = &self.prose
-            && !self.is_source
-        {
-            let text = self.state.read(cx).text().to_string();
-            prose.update(cx, |prose, cx| prose.set_text(&text, cx));
+    pub fn toggle_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prose = match &self.preview {
+            Some(Preview::Prose(prose)) => prose,
+            Some(Preview::Picture(_)) => {
+                self.is_source = !self.is_source;
+                self.update_preview(cx);
+                window.focus(&self.focus_handle(cx), cx);
+                return cx.notify();
+            }
+            None => return,
+        };
+        if self.is_source {
+            let state = self.state.read(cx);
+            let caret = state.cursor_position().line as usize;
+            let hidden = state
+                .visible_row_range()
+                .filter(|rows| !rows.contains(&caret));
+            let top = hidden.map(|rows| state.text().line_start_offset(rows.start));
+            self.read(Place::Read(top.unwrap_or(self.caret)), cx);
+        } else {
+            let prose = prose.read(cx);
+            match prose.top(cx) {
+                Some(top) if prose.position(self.caret, cx).is_none() => {
+                    self.select(Place::Bytes(top..top), window, cx)
+                }
+                _ => self.is_source = true,
+            }
+        }
+        window.focus(&self.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn read(&mut self, place: Place, cx: &mut Context<Self>) {
+        let Some(Preview::Prose(prose)) = &self.preview else {
+            return;
+        };
+        self.is_source = false;
+        prose.update(cx, |prose, cx| prose.show(place, cx));
+        self.update_preview(cx);
+    }
+
+    fn update_preview(&self, cx: &mut Context<Self>) {
+        let Some(preview) = self.shown_preview() else {
+            return;
+        };
+        let text = self.state.read(cx).text().to_string();
+        match preview {
+            Preview::Prose(prose) => prose.update(cx, |prose, cx| prose.set_source(text, cx)),
+            Preview::Picture(picture) => {
+                picture.update(cx, |picture, cx| picture.set_source(drawing(&text), cx))
+            }
         }
     }
 
     pub fn select(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        let range = match place {
+            Place::Line(line) => {
+                let start = self.state.read(cx).text();
+                let start = start.line_start_offset(line.saturating_sub(1));
+                start..start
+            }
+            Place::Bytes(range) => range,
+            Place::Heading(_) | Place::Read(_) => return self.read(place, cx),
+        };
         self.is_source = true;
         let is_visible = self.state.update(cx, |state, cx| {
             let rows = state.visible_row_range();
-            match place {
-                Place::Line(line) => {
-                    let row = line.saturating_sub(1) as u32;
-                    state.set_cursor_position(Position::new(row, 0), window, cx)
-                }
-                Place::Bytes(range) => state.set_selected_range(range, cx),
-            }
+            state.set_selected_range(range, cx);
             let row = state.cursor_position().line as usize;
             rows.is_some_and(|rows| rows.contains(&row))
         });
@@ -263,167 +307,21 @@ impl Editor {
         });
     }
 
-    fn find_uses(&mut self, cx: &mut Context<Self>) {
-        let text = self.state.read(cx).text().clone();
-        if text.len() > SOURCE_SIZE {
-            return;
-        }
-        let (path, caret) = (self.path.clone(), self.caret);
-        self.finding_uses = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(PAUSE).await;
-            let uses = cx.background_spawn(async move { names::repeated(&path, &text, caret) });
-            let uses = uses.await;
-            this.update(cx, |this, cx| {
-                // Setting them draws the window.
-                if uses.is_empty() && this.uses.get_ranges(cx).is_empty() {
-                    return;
-                }
-                let color = cx.theme().selection;
-                let uses = uses.into_iter().map(|range| {
-                    RangeDecoration::new(range)
-                        .with_style(RangeDecorationStyle::Fill)
-                        .with_color(color)
-                });
-                this.uses.set(uses.collect(), cx);
-            })
-            .ok();
-        });
-    }
-
-    fn find_changes(&mut self, cx: &mut Context<Self>) {
-        let text = self.state.read(cx).text().clone();
-        let Some(committed) = self.committed.clone() else {
-            return self.changes.clear(cx);
-        };
-        if text.len() > SOURCE_SIZE {
-            return;
-        }
-        self.finding_changes = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(PAUSE).await;
-            let changes = cx.background_spawn(async move {
-                let changes = git::line_changes(&committed, &text.to_string()).into_iter();
-                let changes = changes.map(|change| {
-                    let start = text.line_start_offset(change.lines.start);
-                    let end = text.line_start_offset(change.lines.end);
-                    (change.kind, start..end)
-                });
-                changes.collect::<Vec<_>>()
-            });
-            let changes = changes.await;
-            this.update(cx, |this, cx| {
-                let marks = changes.into_iter().map(|(kind, range)| {
-                    GutterDecoration::new(range).with_color(theme::change_color(kind, cx))
-                });
-                let marks = marks.collect();
-                this.changes.set(marks, cx);
-            })
-            .ok();
-        });
-    }
-
-    fn find_targets(&mut self, cx: &mut App) {
-        let text = self.state.read(cx).text();
-        self.targets = if text.len() <= SOURCE_SIZE {
-            runner::targets(&self.path, &text.to_string()).into()
-        } else {
-            Rc::from([])
-        };
-        let marks = RunMarks(Rc::clone(&self.targets));
-        self.marks.set_provider(Rc::new(marks), cx);
-    }
-
     pub fn targets(&self) -> &[Target] {
         &self.targets
     }
+}
 
-    fn target_at(&self, position: Point<Pixels>, cx: &App) -> Option<&Target> {
-        let hit = self.state.read(cx).hit_test(position)?;
-        let on_icon = matches!(
-            hit.area,
-            InputHitArea::Gutter {
-                column: Some(GutterColumn::Icons),
-                ..
-            }
-        );
-        let mut targets = self.targets.iter();
-        targets.find(|target| on_icon && !hit.spacer && Some(target.line) == hit.row)
-    }
-
-    pub fn reload(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = self.path.clone();
-        let file = cx.background_spawn(async move { File::read(path) });
-        cx.spawn_in(window, async move |this, cx| {
-            // A file that is gone or no longer text keeps showing what was last read.
-            let Ok(File {
-                text, committed, ..
-            }) = file.await
-            else {
-                return;
-            };
-            this.update_in(cx, |this, window, cx| {
-                if this.committed != committed {
-                    this.committed = committed;
-                    this.find_changes(cx);
-                }
-                if this.is_dirty || this.saved == *text {
-                    return;
-                }
-                this.state.update(cx, |state, cx| {
-                    let (selection, scroll) = (state.selected_range(), state.scroll_offset());
-                    state.replace_all(text, window, cx);
-                    state.set_selected_range(selection, cx);
-                    state.set_scroll_offset(scroll, cx);
-                    this.saved = state.text().clone();
-                });
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Resolves to whether the file was written.
-    pub fn save(&self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
-        let is_saved =
-            |bytes: Vec<u8>| std::str::from_utf8(&bytes).is_ok_and(|text| self.saved == *text);
-        let conflict = std::fs::read(&self.path).is_ok_and(|bytes| !is_saved(bytes));
-        let answer = conflict.then(|| {
-            window.prompt(
-                PromptLevel::Warning,
-                &format!("“{}” changed on disk.", self.name),
-                Some("Saving replaces those changes with yours."),
-                &["Overwrite", "Cancel"],
-                cx,
-            )
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Some(answer) = answer
-                && answer.await != Ok(0)
-            {
-                return false;
-            }
-            this.update_in(cx, |this, window, cx| {
-                let text = this.state.read(cx).text().clone();
-                if let Err(error) = std::fs::write(&this.path, text.to_string()) {
-                    let error = Notification::error(error.to_string());
-                    window.push_notification(error.title("Could not save the file"), cx);
-                    return false;
-                }
-                this.saved = text;
-                this.is_dirty = false;
-                cx.emit(Saved);
-                cx.notify();
-                true
-            })
-            .unwrap_or(false)
-        })
-    }
+fn drawing(text: &str) -> Image {
+    Image::from_bytes(ImageFormat::Svg, text.into())
 }
 
 impl Focusable for Editor {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        match &self.prose {
-            Some(prose) if !self.is_source => prose.focus_handle(cx),
-            _ => self.state.focus_handle(cx),
+        match self.shown_preview() {
+            Some(Preview::Prose(prose)) => prose.focus_handle(cx),
+            Some(Preview::Picture(picture)) => picture.focus_handle(cx),
+            None => self.state.focus_handle(cx),
         }
     }
 }
@@ -431,10 +329,10 @@ impl Focusable for Editor {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = div().size_full().pt_2();
-        if let Some(prose) = &self.prose
-            && !self.is_source
-        {
-            return page.child(prose.clone());
+        match self.shown_preview() {
+            Some(Preview::Prose(prose)) => return page.child(prose.clone()),
+            Some(Preview::Picture(picture)) => return page.child(picture.clone()),
+            None => {}
         }
         let run = cx.listener(|this, event: &MouseDownEvent, _, cx| {
             if event.button == MouseButton::Left
@@ -457,6 +355,14 @@ impl Render for Editor {
 
 #[cfg(test)]
 impl Editor {
+    pub fn rendered_position(&self, text: &str, cx: &App) -> Option<Point<Pixels>> {
+        let offset = self.state.read(cx).value().find(text)?;
+        let Some(Preview::Prose(prose)) = &self.preview else {
+            return None;
+        };
+        prose.read(cx).position(offset, cx)
+    }
+
     pub fn changed_lines(&self, cx: &App) -> Vec<Range<usize>> {
         self.changes.get_ranges(cx)
     }

@@ -4,7 +4,6 @@ use gpui_kit::*;
 
 use super::{Folder, Page};
 use crate::actions::{ShowFileHistory, ShowHistory};
-use crate::editor::Editor;
 use crate::workspace::git::History;
 
 impl Folder {
@@ -23,8 +22,8 @@ impl Folder {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(editor) = self.tabs.read(cx).current(cx) {
-            self.toggle_history(Some(editor.path().into()), window, cx);
+        if let Some(path) = self.tabs.read(cx).path(cx) {
+            self.toggle_history(Some(path.into()), window, cx);
         }
     }
 
@@ -39,11 +38,11 @@ impl Folder {
         {
             return self.show_page(Page::Files, window, cx);
         }
-        let Some(changes) = &self.changes else {
+        let Some(changes) = self.repository_changes(window, cx) else {
             return;
         };
         let repository = changes.read(cx).repository().clone();
-        let current = self.tabs.read(cx).current(cx).map(Editor::path);
+        let current = self.tabs.read(cx).path(cx);
         let current = current.map(PathBuf::from);
         let history = cx.new(|cx| History::new(repository, file, current.as_deref(), window, cx));
         self.tabs

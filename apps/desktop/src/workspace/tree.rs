@@ -5,12 +5,14 @@ use git::Kind;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::actions::Confirm;
 use gpui_kit::component::list::ListItem;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
 use gpui_kit::component::{ActiveTheme, Icon, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::file_icon::file_icon;
+use crate::actions::REVEAL;
 use crate::editor::Jump;
 use crate::theme::change_color;
 
@@ -25,6 +27,8 @@ pub struct FileTree {
 impl EventEmitter<Jump> for FileTree {}
 
 fn id(path: &Path) -> SharedString {
+    // Git and the file list write `/` on Windows too.
+    let path: PathBuf = path.components().collect();
     path.to_string_lossy().into_owned().into()
 }
 
@@ -126,9 +130,28 @@ impl FileTree {
     }
 }
 
+fn file_menu(menu: PopupMenu, path: &Path, root: &Path) -> PopupMenu {
+    let item = |label, path: &Path, run: fn(&Path, &mut App)| {
+        let path = path.to_path_buf();
+        PopupMenuItem::new(label).on_click(move |_, _, cx| run(&path, cx))
+    };
+    let copy = |path: &Path, cx: &mut App| {
+        cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()))
+    };
+    let relative = path.strip_prefix(root).unwrap_or(path);
+    menu.item(item(REVEAL, path, |path, cx| cx.reveal_path(path)))
+        .item(item("Open with Default App", path, |path, cx| {
+            cx.open_with_system(path)
+        }))
+        .separator()
+        .item(item("Copy Path", path, copy))
+        .item(item("Copy Relative Path", relative, copy))
+}
+
 impl Render for FileTree {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
+        let root = self.root.clone();
         div()
             .size_full()
             .pb_2()
@@ -141,9 +164,8 @@ impl Render for FileTree {
                     cx.emit(Jump { path, place: None });
                 }
             }))
-            .child(tree(
-                &self.state,
-                move |index, entry, is_selected, window, cx| {
+            .child(
+                tree(&self.state, move |index, entry, is_selected, window, cx| {
                     let item = entry.item();
                     let icon = match (entry.is_folder(), entry.is_expanded()) {
                         (true, true) => IconName::FolderOpen,
@@ -186,7 +208,10 @@ impl Render for FileTree {
                         let path = path.clone();
                         cx.emit(Jump { path, place: None })
                     }))
-                },
-            ))
+                })
+                .context_menu(move |_, entry, menu, _, _| {
+                    file_menu(menu, Path::new(entry.item().id.as_str()), &root)
+                }),
+            )
     }
 }

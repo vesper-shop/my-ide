@@ -1,11 +1,16 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod actions;
 mod assets;
 mod editor;
 mod theme;
+mod update;
+mod web;
 mod windows;
 mod workspace;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui_kit::*;
 use url::Url;
@@ -23,6 +28,7 @@ fn main() {
     let (opened, requests) = async_channel::unbounded::<Vec<PathBuf>>();
     let app = gpui_kit::application()
         .with_assets(assets::AppAssets)
+        .with_http_client(Arc::new(web::Web::new()))
         .with_quit_mode(QuitMode::LastWindowClosed);
     app.on_open_urls(move |urls| {
         let urls = urls.iter().filter_map(|url| Url::parse(url).ok());
@@ -40,6 +46,7 @@ fn main() {
                 eprintln!("IDE could not open its window: {error}");
                 return cx.update(|cx| cx.quit());
             }
+            cx.update(update::init);
             cx.update(|cx| windows::open(paths, cx)).await;
             while let Ok(paths) = requests.recv().await {
                 cx.update(|cx| windows::open(paths, cx)).await;

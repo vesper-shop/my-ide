@@ -35,7 +35,11 @@ fn remote() -> TempDir {
 fn clone(remote: &TempDir) -> Project {
     let dir = tempfile::tempdir().unwrap();
     let url = remote.path().to_str().unwrap();
-    run(dir.path(), &["clone", "--quiet", url, "."]);
+    let config = "core.autocrlf=false";
+    run(
+        dir.path(),
+        &["clone", "--quiet", "--config", config, url, "."],
+    );
     Project::configured(dir)
 }
 
@@ -147,6 +151,38 @@ fn remote_branches() {
     let branches = there.repository.branches().unwrap();
     let new = branches.iter().find(|branch| branch.name == "new").unwrap();
     assert!(new.reference == "origin/new" && !new.is_local());
-    there.repository.switch("new").unwrap();
+    there.repository.track(&new.reference).unwrap();
     assert_eq!(there.repository.status().unwrap().branch, "new");
+}
+
+#[test]
+fn missing_upstream() {
+    let remote = remote();
+    let here = clone(&remote);
+    here.write("a.txt", "one\n");
+    here.commit_all("First");
+    here.write("a.txt", "two\n");
+    here.commit_all("Second");
+    // The branch to pull from is only a name until the first push.
+    assert_eq!(here.repository.status().unwrap().upstream, None);
+    assert_eq!(here.repository.undo_commit().unwrap(), "Second");
+}
+
+#[test]
+fn two_remotes() {
+    let (origin, fork) = (remote(), remote());
+    let here = clone(&origin);
+    here.write("a.txt", "one\n");
+    here.commit_all("First");
+    let url = fork.path().to_str().unwrap();
+    run(here.dir.path(), &["remote", "add", "fork", url]);
+    for name in ["origin", "fork"] {
+        run(here.dir.path(), &["push", "--quiet", name, "main:new"]);
+    }
+    let branches = here.repository.branches().unwrap();
+    let new = branches.iter().find(|branch| branch.name == "new").unwrap();
+    here.repository.track(&new.reference).unwrap();
+    let status = here.repository.status().unwrap();
+    assert_eq!(status.branch, "new");
+    assert_eq!(status.upstream.as_ref(), Some(&new.reference));
 }

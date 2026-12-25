@@ -44,7 +44,13 @@ impl Render for Start {
                             .w_full()
                             .gap_4()
                             .justify_between()
-                            .child(div().flex_none().child(name))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w(relative(0.7))
+                                    .truncate()
+                                    .child(name),
+                            )
                             .child(
                                 div()
                                     .truncate()
@@ -55,8 +61,8 @@ impl Render for Start {
                     )
             })),
         };
-        v_flex()
-            .size_full()
+        let page = v_flex()
+            .min_h_full()
             .items_center()
             .justify_center()
             .pb(px(72.0))
@@ -73,6 +79,11 @@ impl Render for Start {
                             .outline()
                             .on_click(|_, window, cx| window.dispatch_action(Box::new(Open), cx)),
                     ),
-            )
+            );
+        div()
+            .id("start")
+            .size_full()
+            .overflow_y_scroll()
+            .child(page)
     }
 }

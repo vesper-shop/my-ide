@@ -8,7 +8,15 @@ rust-version.workspace = true
 anyhow.workspace = true
 async-channel.workspace = true
 portable-pty.workspace = true
+serde_json.workspace = true
 strip-ansi-escapes.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+which.workspace = true
+win32job.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

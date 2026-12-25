@@ -18,9 +18,14 @@ impl Repository {
         &self.root
     }
 
+    pub(crate) fn has_commits(&self) -> bool {
+        let mut head = self.reading();
+        output(head.args(["rev-parse", "--verify", "--quiet", "HEAD"])).is_ok()
+    }
+
     /// Git for reading, which must not hold up a Git that the user runs meanwhile.
     pub(crate) fn reading(&self) -> Command {
-        let mut command = Command::new("git");
+        let mut command = git();
         command.env("GIT_OPTIONAL_LOCKS", "0");
         command.args(["-c", "core.quotepath=off"]);
         command.current_dir(&self.root);
@@ -28,11 +33,9 @@ impl Repository {
     }
 
     /// Git for what can start the user's own programs: hooks, filters, and helpers that sign or
-    /// log in. The login shell sets up their PATH, which an application opened from Finder lacks.
+    /// log in.
     pub(crate) fn working(&self) -> Command {
-        let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
-        let mut command = Command::new(shell);
-        command.args(["-lc", r#"exec "$0" "$@""#, "git"]);
+        let mut command = login_git();
         command.env("GIT_TERMINAL_PROMPT", "0");
         command.env("GIT_EDITOR", "true");
         command.env("GIT_ADVICE", "0");
@@ -40,6 +43,33 @@ impl Repository {
         command
     }
 }
+
+#[cfg(unix)]
+fn git() -> Command {
+    Command::new("git")
+}
+
+/// The login shell sets up the PATH, which an application opened from the desktop lacks.
+#[cfg(unix)]
+fn login_git() -> Command {
+    let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
+    let mut command = Command::new(shell);
+    command.args(["-lc", r#"exec "$0" "$@""#, "git"]);
+    command
+}
+
+#[cfg(windows)]
+fn git() -> Command {
+    use std::os::windows::process::CommandExt;
+
+    // CREATE_NO_WINDOW: a console would open for every command otherwise.
+    let mut command = Command::new("git");
+    command.creation_flags(0x0800_0000);
+    command
+}
+
+#[cfg(windows)]
+use git as login_git;
 
 pub(crate) fn output(command: &mut Command) -> Result<String> {
     let command = command.stdin(Stdio::null());

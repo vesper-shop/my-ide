@@ -14,7 +14,7 @@ Read [Architecture](docs/ARCHITECTURE.md) and [Design](docs/DESIGN.md) first.
 
 Before finishing: `mise run check`, `mise run e2e`, a light and a dark screenshot of visible changes,
 and the owning doc updated. The e2e tests open real windows, so they need a desktop session and cover
-only the main paths; the rest is tested in `crates/*/tests/` and `workspace/tests.rs`.
+only the main paths; the rest is tested in `crates/*/tests/` and `workspace/tests/`.
 
 The `driver` feature takes commands on stdin, which is how to take a screenshot:
 
@@ -26,3 +26,7 @@ screenshot /tmp/ide.png
 quit
 EOF
 ```
+
+To release, raise `version` in `apps/desktop/Cargo.toml`, run the `Release` workflow and publish its
+draft. The secret `TAURI_SIGNING_PRIVATE_KEY` signs updates for the public key in `update.rs`; installed
+copies accept no other key, so never replace the pair.

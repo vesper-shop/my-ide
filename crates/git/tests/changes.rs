@@ -2,7 +2,7 @@ mod common;
 
 use std::path::Path;
 
-use common::Project;
+use common::{Project, run};
 use git::{Kind, LineChange, Repository, line_changes};
 
 #[test]
@@ -25,9 +25,9 @@ fn chosen_changes() {
 
     project.write("a.txt", "two\n");
     std::fs::remove_file(project.path("b.txt")).unwrap();
-    project.write("[c]*.txt", "one\n");
+    project.write("[c].txt", "one\n");
     let expected = [
-        ("[c]*.txt".to_string(), Kind::Added),
+        ("[c].txt".to_string(), Kind::Added),
         ("a.txt".to_string(), Kind::Modified),
         ("b.txt".to_string(), Kind::Deleted),
     ];
@@ -67,6 +67,25 @@ fn new_file_patch() {
     // The index itself has to stay as it was.
     assert_eq!(project.changes()[1], ("second.txt".into(), Kind::Added));
     assert!(!project.repository.status().unwrap().changes.is_empty());
+
+    project.write("HEAD", "new\n");
+    let patch = project.repository.patch().unwrap();
+    assert!(patch.contains("+++ b/HEAD"), "{patch}");
+}
+
+#[test]
+fn nested_repository() {
+    let project = Project::new();
+    project.write("inner/a.txt", "one\n");
+    run(&project.path("inner"), &["init", "--quiet"]);
+    project.write("b.txt", "one\n");
+    let expected = [("b.txt".into(), Kind::Added), ("inner".into(), Kind::Added)];
+    assert_eq!(project.changes(), expected);
+    let patch = project.repository.patch().unwrap();
+    assert!(
+        patch.contains("b.txt") && !patch.contains("inner"),
+        "{patch}"
+    );
 }
 
 #[test]
@@ -120,11 +139,50 @@ fn commit_messages() {
 }
 
 #[test]
+fn first_commit() {
+    let project = Project::new();
+    assert_eq!(project.repository.log(10, None).unwrap(), []);
+    // One command line cannot take this many paths. On Windows, each has to be short.
+    let depth = if cfg!(windows) { 1 } else { 8 };
+    let folder = format!("{}/", "a".repeat(100)).repeat(depth);
+    for i in 0..3_000 {
+        project.write(&format!("{folder}{i}.txt"), "");
+    }
+    project.commit_all("First");
+    assert_eq!(project.changes(), []);
+    assert_eq!(project.repository.log(10, None).unwrap().len(), 1);
+}
+
+#[test]
+fn untracked_file() {
+    let project = Project::new();
+    project.write("a.txt", "one\n");
+    project.write("b.txt", "one\n");
+    project.commit_all("First");
+    run(project.dir.path(), &["rm", "--quiet", "--cached", "a.txt"]);
+    project.write(".gitignore", "a.txt\n");
+    project.write("b.txt", "two\n");
+
+    let changes = project.repository.status().unwrap().changes;
+    let error = project.repository.commit("Second", &changes[..2]);
+    let error = error.unwrap_err().to_string();
+    assert!(error.contains("a.txt"), "{error}");
+    project.commit_all("Second");
+    assert_eq!(project.changes(), []);
+    assert_eq!(project.repository.committed(&project.path("a.txt")), None);
+    assert!(project.path("a.txt").exists());
+}
+
+#[test]
 fn undone_commit() {
     let project = Project::new();
     project.write("a.txt", "one\n");
     project.commit_all("First");
-    assert!(project.repository.undo_commit().is_err());
+    let error = project.repository.undo_commit().unwrap_err();
+    assert_eq!(
+        format!("{error:#}"),
+        "There is no commit before the last one."
+    );
     project.write("a.txt", "two\n");
     project.commit_all("Second\n\nWhy.");
     assert_eq!(project.repository.undo_commit().unwrap(), "Second\n\nWhy.");
@@ -149,6 +207,12 @@ fn discarded_changes() {
     assert_eq!(project.changes(), [(kept.path, kept.kind)]);
     assert_eq!(project.read("a.txt") + &project.read("b.txt"), "one\none\n");
     assert!(!project.path("new.txt").exists());
+
+    project.write("new.txt", "new\n");
+    let changes = project.repository.status().unwrap().changes;
+    std::fs::remove_file(project.path("new.txt")).unwrap();
+    let error = project.repository.discard(&changes).unwrap_err();
+    assert!(format!("{error:#}").starts_with("new.txt: "), "{error:#}");
 }
 
 #[test]
@@ -166,4 +230,7 @@ fn stashes() {
     project.repository.restore_stash(&stashes[0].id).unwrap();
     assert_eq!(project.changes().len(), 2);
     assert_eq!(project.repository.stashes().unwrap(), []);
+
+    project.commit_all("Second");
+    assert!(project.repository.stash().is_err());
 }

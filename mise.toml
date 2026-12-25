@@ -6,7 +6,7 @@ description = "Run the app (args: folder or files)"
 run = "cargo run -p my-ide --release --"
 
 [tasks.bundle]
-description = "Build IDE.app into target/release/bundle (args: --install)"
+description = "Build IDE.app into target/release/bundle (args: --install, --package, --target)"
 run = "scripts/bundle-macos.sh"
 
 [tasks.lint]

@@ -75,6 +75,18 @@ fn package_managers() {
 }
 
 #[test]
+fn package_scripts() {
+    let empty = "{\n  \"scripts\": {},\n  \"dependencies\": {\n    \"vite\": \"8\"\n  }\n}\n";
+    assert_eq!(found("package.json", empty), []);
+    let line = "{\n  \"scripts\": { \"dev\": \"echo }\", \"build\": \"vp build\" }\n}\n";
+    assert_eq!(
+        found("package.json", line),
+        [(1, "npm run dev".into()), (1, "npm run build".into())]
+    );
+    assert_eq!(found("package.json", "{ \"scripts\": {"), []);
+}
+
+#[test]
 fn task_files() {
     let mise = "[tools]\nrust = \"latest\"\n\n[tasks.test]\nrun = \"x\"\n\n[tasks.\"dev:docs\"]\n\
                 [tasks.test.env]\n";
@@ -100,10 +112,11 @@ fn go_and_scripts() {
         found("main.go", "package main\nfunc main() {\n"),
         [(1, "go run .".into())]
     );
+    let program = if cfg!(windows) { "python" } else { "python3" };
     let python = "import sys\nif __name__ == \"__main__\":\n    main()\n";
     assert_eq!(
         found("my tool.py", python),
-        [(1, "python3 my tool.py".into())]
+        [(1, format!("{program} my tool.py"))]
     );
     assert_eq!(
         found("run", "#!/usr/bin/env -S bash -e\n"),

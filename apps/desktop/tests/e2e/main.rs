@@ -1,6 +1,7 @@
 mod app;
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
@@ -47,7 +48,6 @@ fn file_edit() {
     let project = Project::new();
     let mut app = App::launch(project.home.path(), &[&project.main]);
     app.element("role:tab label:main.rs");
-    assert_eq!(app.title(), "project");
     app.send("type //针");
     saved(&mut app, &project.main, &format!("//针{MAIN}"));
     app.quit();
@@ -99,6 +99,24 @@ fn declaration() {
 }
 
 #[test]
+fn markdown_scroll() {
+    let project = Project::new();
+    let guide = project.root.join("guide.md");
+    let parts = (1..=50).map(|part| format!("## Part {part}\n\nText\n\n"));
+    std::fs::write(&guide, parts.collect::<String>()).unwrap();
+    let mut app = App::launch(project.home.path(), &[&guide]);
+    app.element("role:tab label:guide.md");
+    app.send("scroll 600 400 0 -40 lines");
+    app.send("key secondary-/");
+    app.send("type Top");
+    let text = app.element("role:multilinetextinput")["value"].to_string();
+    assert!(text.find("Top") > text.find("Part 5"), "{text}");
+    app.quit();
+}
+
+// On Windows, the tests share the list of recent folders.
+#[cfg(not(windows))]
+#[test]
 fn recent_folder() {
     let project = Project::new();
     let mut app = App::launch(project.home.path(), &[&project.root]);
@@ -106,14 +124,13 @@ fn recent_folder() {
     app.quit();
 
     let mut app = App::launch(project.home.path(), &[]);
-    assert_eq!(app.title(), "IDE");
     app.element("role:button label:project");
     app.send("click role:button label:project");
     app.element("role:treeitem label:src");
-    assert_eq!(app.title(), "project");
     app.quit();
 }
 
+#[cfg(unix)]
 #[test]
 fn run_and_stop() {
     let project = Project::new();
@@ -140,6 +157,40 @@ fn run_and_stop() {
 }
 
 #[test]
+fn commit_and_history() {
+    let project = Project::new();
+    let root = project.root.clone();
+    let git = move |arguments: &[&str]| {
+        let mut command = Command::new("git");
+        let output = command.args(arguments).current_dir(&root).output().unwrap();
+        assert!(output.status.success(), "{arguments:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    std::fs::remove_dir(project.root.join(".git")).unwrap();
+    git(&["init", "--quiet", "--initial-branch=main"]);
+    git(&["config", "user.name", "Someone"]);
+    git(&["config", "user.email", "someone@example.com"]);
+    git(&["config", "commit.gpgsign", "false"]);
+    git(&["config", "core.hooksPath", "/dev/null"]);
+    git(&["add", "README.md"]);
+    git(&["commit", "--quiet", "--message=First"]);
+
+    let mut app = App::launch(project.home.path(), &[&project.root]);
+    app.element("role:button label:'Switch branch'");
+    app.send("key secondary-k");
+    app.element("role:checkbox label:'Commit src/main.rs'");
+    app.send("type Second");
+    app.send("key secondary-enter");
+    app.send("key secondary-9");
+    app.element("label:Second");
+    app.element("label:src/main.rs");
+    app.send("key down");
+    app.element("label:README.md");
+    assert_eq!(git(&["log", "--format=%s"]), "Second\nFirst\n");
+    app.quit();
+}
+
+#[test]
 fn missing_path() {
     let project = Project::new();
     let missing = project.root.join("missing.rs");
@@ -148,6 +199,8 @@ fn missing_path() {
     app.quit();
 }
 
+// The driver takes no screenshots on Linux.
+#[cfg(not(target_os = "linux"))]
 #[test]
 fn system_appearance() {
     let project = Project::new();

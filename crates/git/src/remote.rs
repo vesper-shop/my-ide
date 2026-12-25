@@ -5,7 +5,6 @@ use crate::repository::output;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pulled {
-    /// How many commits are new here.
     Commits(usize),
     /// Both sides have commits that the other one lacks, so nothing was changed.
     Diverged,

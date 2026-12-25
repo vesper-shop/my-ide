@@ -6,13 +6,15 @@ use std::sync::mpsc;
 use ignore::WalkState;
 use regex::RegexBuilder;
 
-use crate::walk;
+use crate::{relative, walk};
 
 pub const LINE_LIMIT: usize = 500;
 // Larger files are data rather than source, and reading them all would stall a search.
 const FILE_SIZE: u64 = 8 * 1024 * 1024;
 // A minified file is a single line of megabytes.
 const LINE_LENGTH: usize = 240;
+// The match has to be among the 75 characters or so that a row shows.
+const LEAD: usize = 60;
 
 #[derive(Debug, PartialEq)]
 pub struct FileMatches {
@@ -66,12 +68,11 @@ pub fn scan(
                 // Binary files are not UTF-8, so reading them as text skips them.
                 if let Ok(entry) = entry
                     && entry.file_type().is_some_and(|kind| kind.is_file())
-                    && let Ok(path) = entry.path().strip_prefix(root)
+                    && let Some(path) = relative(root, entry.path())
                     && let Ok(text) = std::fs::read_to_string(entry.path())
                 {
-                    let lines = find(path, &text);
+                    let lines = find(Path::new(&path), &text);
                     count.fetch_add(lines.len(), Ordering::Relaxed);
-                    let path = path.to_string_lossy().into_owned();
                     if !lines.is_empty() && sender.send(FileMatches { path, lines }).is_err() {
                         return WalkState::Quit;
                     }
@@ -117,7 +118,7 @@ pub fn lines(text: &str, matches: impl IntoIterator<Item = Range<usize>>) -> Vec
 fn line(number: usize, text: &str, range: Range<usize>, found: Range<usize>) -> Line {
     let before = &text[range.start..found.start];
     let indented = found.start - before.trim_start().len();
-    let near = text.floor_char_boundary(found.start.saturating_sub(LINE_LENGTH / 2));
+    let near = text.floor_char_boundary(found.start.saturating_sub(LEAD));
     let start = indented.max(near);
     let end = range.end.min(text.floor_char_boundary(start + LINE_LENGTH));
     Line {

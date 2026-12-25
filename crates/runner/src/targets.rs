@@ -1,4 +1,7 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+use serde_json::value::RawValue;
 
 const MANIFESTS: [&str; 6] = [
     "mise.toml",
@@ -8,6 +11,9 @@ const MANIFESTS: [&str; 6] = [
     "main.go",
     "main.py",
 ];
+
+// The installer for Windows has no `python3`.
+const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
@@ -73,6 +79,8 @@ fn mise_tasks(text: &str) -> Found<'_> {
     tasks.collect()
 }
 
+type Fields<'a> = HashMap<&'a str, &'a RawValue>;
+
 fn package_scripts<'a>(folder: &Path, text: &'a str) -> Found<'a> {
     let managers = [
         ("pnpm-lock.yaml", "pnpm"),
@@ -86,14 +94,17 @@ fn package_scripts<'a>(folder: &Path, text: &'a str) -> Found<'a> {
         managers.find(|(lock, _)| dir.join(lock).is_file())
     });
     let manager = locked.map_or("npm", |(_, manager)| manager);
-    let lines = text.lines().enumerate();
-    let scripts = lines
-        .skip_while(|(_, line)| !line.trim_start().starts_with("\"scripts\""))
-        .skip(1)
-        .take_while(|(_, line)| !line.trim_start().starts_with('}'));
-    let scripts = scripts.filter_map(|(i, line)| {
-        let (name, _) = line.trim_start().strip_prefix('"')?.split_once("\":")?;
-        Some((i, name.to_string(), vec![manager, "run", name]))
+    // What is being edited is not always JSON.
+    let fields: Fields = serde_json::from_str(text).unwrap_or_default();
+    let scripts = fields.get("scripts").map_or("{}", |scripts| scripts.get());
+    let scripts: Fields = serde_json::from_str(scripts).unwrap_or_default();
+    let mut names: Vec<_> = scripts.into_keys().collect();
+    // The names are parts of the text, so their addresses are in its order.
+    names.sort_by_key(|name| name.as_ptr());
+    let scripts = names.into_iter().map(|name| {
+        let before = &text[..name.as_ptr().addr() - text.as_ptr().addr()];
+        let line = before.matches('\n').count();
+        (line, name.to_string(), vec![manager, "run", name])
     });
     scripts.collect()
 }
@@ -190,7 +201,7 @@ fn script<'a>(file: &'a str, text: &'a str) -> Found<'a> {
         _ if file.ends_with(".py") => text
             .lines()
             .position(|line| line.starts_with("if __name__ =="))
-            .map(|line| (line, vec!["python3"])),
+            .map(|line| (line, vec![PYTHON])),
         _ => None,
     };
     let command = command.map(|(line, mut command): (_, Vec<_>)| {

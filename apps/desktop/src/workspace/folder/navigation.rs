@@ -9,16 +9,15 @@ use symbols::{Found, Reference, Running, Source};
 use super::Folder;
 use crate::actions::{FileStructure, FindUsages, SearchFolder};
 use crate::editor::{Jump, Place};
+use crate::workspace::dialog;
 use crate::workspace::finder::{FileFinder, TextQuery};
 use crate::workspace::places::Places;
 use crate::workspace::search::TextSearch;
-use crate::workspace::show_dialog;
 
 impl Folder {
     pub(super) fn find_file(&self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.tabs.read(cx).current(cx);
-        let current = current.and_then(|editor| editor.path().strip_prefix(&self.root).ok());
-        let current = current.map(|path| path.to_string_lossy().into_owned());
+        let current = self.tabs.read(cx).path(cx);
+        let current = current.and_then(|path| project::relative(&self.root, path));
         let root = self.root.clone();
         let finder = cx.new(|cx| FileFinder::new(root, current, query, window, cx));
         cx.subscribe_in(&finder, window, |this, _, TextQuery(text), window, cx| {
@@ -35,7 +34,7 @@ impl Folder {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let selected = self.tabs.read(cx).current(cx);
+        let selected = self.tabs.read(cx).editor(cx);
         let selected = selected.map(|editor| editor.state().read(cx).selected_value());
         // The search goes line by line.
         let query = selected.filter(|text| !text.contains('\n'));
@@ -54,7 +53,7 @@ impl Folder {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(editor) = self.tabs.read(cx).current(cx) {
+        if let Some(editor) = self.tabs.read(cx).editor(cx) {
             let caret = editor.state().read(cx).selected_range().end;
             self.look_up(caret, Reference::uses, window, cx);
         }
@@ -67,7 +66,7 @@ impl Folder {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(editor) = self.tabs.read(cx).current(cx) else {
+        let Some(editor) = self.tabs.read(cx).editor(cx) else {
             return;
         };
         let path = editor.path();
@@ -122,7 +121,7 @@ impl Folder {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(editor) = self.tabs.read(cx).current(cx) else {
+        let Some(editor) = self.tabs.read(cx).editor(cx) else {
             return;
         };
         let path = editor.path();
@@ -158,6 +157,6 @@ impl Folder {
     ) {
         self.tabs
             .update(cx, |tabs, cx| tabs.follow(&list, window, cx));
-        show_dialog(list, window, cx);
+        dialog::show(list, window, cx);
     }
 }

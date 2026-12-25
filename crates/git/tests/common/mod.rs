@@ -33,6 +33,7 @@ impl Project {
             ("user.name", "Someone"),
             ("user.email", "someone@example.com"),
             ("commit.gpgsign", "false"),
+            ("core.autocrlf", "false"),
             ("core.hooksPath", "/dev/null"),
         ] {
             run(dir.path(), &["config", key, value]);

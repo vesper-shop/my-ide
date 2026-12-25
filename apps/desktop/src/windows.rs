@@ -4,7 +4,7 @@ use gpui_kit::component::{Theme, TitleBar};
 use gpui_kit::*;
 
 use crate::actions::{Open, Quit};
-use crate::workspace::{Recent, Switched, Workspace};
+use crate::workspace::{Closed, Recent, Switched, Workspace};
 
 type Opened = (AnyWindowHandle, Entity<Workspace>);
 
@@ -34,8 +34,7 @@ pub fn init(recent: Recent, cx: &mut App) {
         })
         .detach();
     });
-    // The window that received the keys cannot be updated until they are handled.
-    cx.on_action(|_: &Quit, cx| cx.defer(quit));
+    cx.on_action(|_: &Quit, cx| leave("Quit", |cx| cx.quit(), cx));
 }
 
 pub fn create(cx: &mut App) -> Task<Result<Opened>> {
@@ -48,6 +47,7 @@ pub fn create(cx: &mut App) -> Task<Result<Opened>> {
         titlebar: Some(titlebar),
         window_bounds: Some(bounds),
         window_min_size: Some(size(px(640.0), px(400.0))),
+        app_id: Some(env!("CARGO_PKG_NAME").into()),
         ..TitleBar::window_options()
     };
     let recent = cx.global::<Windows>().recent.clone();
@@ -61,24 +61,19 @@ pub fn create(cx: &mut App) -> Task<Result<Opened>> {
                 switch(folder.clone(), &workspace, window, cx)
             })
             .detach();
+        window
+            .subscribe(&workspace, cx, |workspace, Closed, window, cx| {
+                if can_close(&workspace, window, cx) {
+                    window.remove_window();
+                }
+            })
+            .detach();
         let weak = workspace.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             let Some(workspace) = weak.upgrade() else {
                 return true;
             };
-            let unsaved = workspace.read(cx).unsaved(cx);
-            if unsaved == 0 {
-                return true;
-            }
-            let answer = discard_prompt(unsaved, "Close", window, cx);
-            window
-                .spawn(cx, async move |cx| {
-                    if answer.await {
-                        cx.update(|window, _| window.remove_window()).ok();
-                    }
-                })
-                .detach();
-            false
+            can_close(&workspace, window, cx)
         });
         workspace
     });
@@ -103,7 +98,7 @@ fn all(cx: &mut App) -> Vec<Opened> {
 pub fn open(paths: Vec<PathBuf>, cx: &mut App) -> Task<()> {
     cx.spawn(async move |cx| {
         for path in paths {
-            let path = match path.canonicalize() {
+            let path = match dunce::canonicalize(&path) {
                 Ok(path) => path,
                 Err(error) => {
                     eprintln!("{}: {error}", path.display());
@@ -127,18 +122,31 @@ pub fn open(paths: Vec<PathBuf>, cx: &mut App) -> Task<()> {
     })
 }
 
-/// The window with the folder of `path`, or else one still on its start page.
 fn owner(path: &Path, cx: &mut App) -> Option<Opened> {
     let all = all(cx);
-    let find = |is_owner: &dyn Fn(&Workspace) -> bool| {
-        let mut all = all.iter();
-        all.find(|(_, workspace)| is_owner(workspace.read(cx)))
-    };
-    let owner = find(&|workspace| workspace.owner(path, cx).is_some());
-    owner.or_else(|| find(&Workspace::is_empty)).cloned()
+    let folder = |window: &&Opened| window.1.read(cx).owner(path, cx);
+    let owners = all.iter().filter(|window| folder(window).is_some());
+    let mut empty = all.iter().filter(|window| window.1.read(cx).is_empty());
+    owners.max_by_key(folder).or_else(|| empty.next()).cloned()
 }
 
-/// Shows `folder` in this window, unless another one has it.
+/// Asks about unsaved changes first, and closes the window itself once they may be lost.
+fn can_close(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) -> bool {
+    let unsaved = workspace.read(cx).unsaved(cx);
+    if unsaved == 0 {
+        return true;
+    }
+    let answer = discard_prompt(unsaved, "Close", window, cx);
+    window
+        .spawn(cx, async move |cx| {
+            if answer.await {
+                cx.update(|window, _| window.remove_window()).ok();
+            }
+        })
+        .detach();
+    false
+}
+
 fn switch(folder: PathBuf, workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
     let mut others = all(cx).into_iter().filter(|(_, other)| other != workspace);
     if others.any(|(_, other)| other.read(cx).owner(&folder, cx).is_some()) {
@@ -147,28 +155,31 @@ fn switch(folder: PathBuf, workspace: &Entity<Workspace>, window: &mut Window, c
     workspace.update(cx, |workspace, cx| workspace.enter(folder, window, cx));
 }
 
-fn quit(cx: &mut App) {
-    let unsaved: Vec<_> = all(cx)
-        .into_iter()
-        .map(|(window, workspace)| (window, workspace.read(cx).unsaved(cx)))
-        .filter(|(_, count)| *count > 0)
-        .collect();
-    let Some((window, _)) = unsaved.first() else {
-        return cx.quit();
-    };
-    let count = unsaved.iter().map(|(_, count)| count).sum();
-    let answer = window.update(cx, |_, window, cx| {
-        window.activate_window();
-        discard_prompt(count, "Quit", window, cx)
+pub fn leave(action: &'static str, exit: impl FnOnce(&mut App) + 'static, cx: &mut App) {
+    // The window that received the keys cannot be updated until they are handled.
+    cx.defer(move |cx| {
+        let unsaved: Vec<_> = all(cx)
+            .into_iter()
+            .map(|(window, workspace)| (window, workspace.read(cx).unsaved(cx)))
+            .filter(|(_, count)| *count > 0)
+            .collect();
+        let Some((window, _)) = unsaved.first() else {
+            return exit(cx);
+        };
+        let count = unsaved.iter().map(|(_, count)| count).sum();
+        let answer = window.update(cx, |_, window, cx| {
+            window.activate_window();
+            discard_prompt(count, action, window, cx)
+        });
+        cx.spawn(async move |cx| {
+            if let Ok(answer) = answer
+                && answer.await
+            {
+                cx.update(exit);
+            }
+        })
+        .detach();
     });
-    cx.spawn(async move |cx| {
-        if let Ok(answer) = answer
-            && answer.await
-        {
-            cx.update(|cx| cx.quit());
-        }
-    })
-    .detach();
 }
 
 fn discard_prompt(count: usize, action: &str, window: &mut Window, cx: &mut App) -> Task<bool> {

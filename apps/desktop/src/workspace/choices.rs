@@ -1,12 +1,16 @@
-use gpui_kit::component::command::{Command, CommandItem, CommandState};
-use gpui_kit::component::{ActiveTheme, WindowExt, h_flex};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::command::{CommandItem, CommandState};
+use gpui_kit::component::{Icon, WindowExt, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::show_dialog;
+use super::dialog;
 
 pub struct Choice<T> {
     pub name: SharedString,
     pub note: SharedString,
+    /// Has a check, and choosing it changes nothing.
+    pub is_current: bool,
     pub value: T,
 }
 
@@ -21,7 +25,6 @@ struct Chosen<T>(T);
 
 impl<T: 'static> EventEmitter<Chosen<T>> for Choices<T> {}
 
-/// Asks in a dialog. What is typed can be a choice as well.
 pub fn choose<V: 'static, T: Clone + 'static>(
     title: &'static str,
     choices: Vec<Choice<T>>,
@@ -41,7 +44,7 @@ pub fn choose<V: 'static, T: Clone + 'static>(
         chosen(this, value.clone(), window, cx);
     })
     .detach();
-    show_dialog(list, window, cx);
+    dialog::show(list, window, cx);
 }
 
 impl<T: Clone + 'static> Choices<T> {
@@ -63,32 +66,34 @@ impl<T: 'static> Focusable for Choices<T> {
 impl<T: Clone + 'static> Render for Choices<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let typed = self.typed(cx);
+        let has_current = self.choices.iter().any(|choice| choice.is_current);
         let items = self.choices.iter().chain(&typed).map(|choice| {
             let (name, note) = (choice.name.clone(), choice.note.clone());
+            let is_current = choice.is_current;
             let item = CommandItem::new()
                 .label(name.clone())
                 .keywords([note.clone()]);
             item.child(move |_, cx| {
-                let note = div()
-                    .flex_1()
-                    .truncate()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(note.clone());
-                h_flex().w_full().gap_2().child(name.clone()).child(note)
+                let check = is_current.then(|| Icon::new(IconName::Check).size_4());
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .when(has_current, |row| {
+                        row.child(div().flex_none().size_4().children(check))
+                    })
+                    .child(dialog::row(name.clone(), note.clone(), cx).min_w_0())
             })
         });
-        let confirm = window.listener_for(&cx.entity(), |this, row: &usize, _, cx| {
+        let confirm = window.listener_for(&cx.entity(), |this, row: &usize, window, cx| {
             let typed = this.typed(cx);
-            if let Some(choice) = this.choices.get(*row).or(typed.as_ref()) {
-                cx.emit(Chosen(choice.value.clone()));
+            match this.choices.get(*row).or(typed.as_ref()) {
+                Some(choice) if choice.is_current => window.close_all_dialogs(cx),
+                Some(choice) => cx.emit(Chosen(choice.value.clone())),
+                None => {}
             }
         });
-        Command::new(&self.state)
+        dialog::list(&self.state, window, cx)
             .placeholder(self.title)
-            .bordered(false)
-            .rounded(cx.theme().radius_lg)
-            .max_h(px(420.0))
             .items(items)
             .on_query(cx.listener(|_, _: &str, _, cx| cx.notify()))
             .on_confirm(move |index, window, cx| confirm(&index.row, window, cx))

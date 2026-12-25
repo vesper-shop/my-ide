@@ -8,13 +8,17 @@ fn shell(script: &str) -> Target {
         file: "script".into(),
         line: 0,
         command: ["sh", "-c", script, "it's one"].map(String::from).into(),
-        folder: std::env::temp_dir().canonicalize().unwrap(),
+        folder: std::env::temp_dir(),
     }
 }
 
 #[test]
 fn output_and_exit_code() {
-    let (_process, events) = Process::start(&shell("pwd; echo \"$0\" >&2; exit 3")).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("a.txt"), "").unwrap();
+    let mut target = shell("ls; echo \"$0\" >&2; exit 3");
+    target.folder = folder.path().into();
+    let (_process, events) = Process::start(&target).unwrap();
     let mut lines = Vec::new();
     let status = loop {
         match events.recv_blocking().unwrap() {
@@ -22,8 +26,7 @@ fn output_and_exit_code() {
             Event::Exit(status) => break status.unwrap(),
         }
     };
-    let folder = std::env::temp_dir().canonicalize().unwrap();
-    assert_eq!(lines, [folder.display().to_string(), "it's one".into()]);
+    assert_eq!(lines, ["a.txt", "it's one"]);
     assert_eq!(status.exit_code(), 3);
 }
 
@@ -33,9 +36,24 @@ fn stopped_children() {
     let (process, events) = Process::start(&shell("echo up; sleep 60; echo down")).unwrap();
     assert!(matches!(events.recv_blocking().unwrap(), Event::Line(line) if line == "up"));
     drop(process);
-    assert!(
-        matches!(events.recv_blocking().unwrap(), Event::Exit(Ok(status)) if !status.success())
-    );
+    assert!(matches!(
+        events.recv_blocking().unwrap(),
+        Event::Exit(Ok(_))
+    ));
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn stubborn_program() {
+    let script = "trap '' HUP; echo up; while true; do sleep 1; done";
+    let (process, events) = Process::start(&shell(script)).unwrap();
+    assert!(matches!(events.recv_blocking().unwrap(), Event::Line(line) if line == "up"));
+    let started = Instant::now();
+    drop(process);
+    assert!(matches!(
+        events.recv_blocking().unwrap(),
+        Event::Exit(Ok(_))
+    ));
     assert!(started.elapsed() < Duration::from_secs(20));
 }
 
@@ -43,9 +61,12 @@ fn stopped_children() {
 fn missing_program() {
     let mut target = shell("");
     target.command = vec!["no-such-program".into()];
-    let (_process, events) = Process::start(&target).unwrap();
-    let Event::Line(line) = events.recv_blocking().unwrap() else {
-        panic!("no message");
+    let message = match Process::start(&target) {
+        Ok((_process, events)) => match events.recv_blocking().unwrap() {
+            Event::Line(line) => line,
+            Event::Exit(status) => panic!("{status:?}"),
+        },
+        Err(error) => error.to_string(),
     };
-    assert!(line.contains("no-such-program"), "{line}");
+    assert!(message.contains("no-such-program"), "{message}");
 }

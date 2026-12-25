@@ -1,18 +1,34 @@
 #!/bin/sh
-# Builds IDE.app in target/release/bundle. With --install, copies it to /Applications.
+# Builds IDE.app in target/release/bundle, or for the Rust target given with --target. With --package,
+# packs a disk image and the archive for updates into target/release/bundle. With --install, copies it
+# to /Applications.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 desktop="$root/apps/desktop"
 id=me.you-find.ide
-app="$root/target/release/bundle/IDE.app"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$desktop/Cargo.toml" | head -n 1)
 
-cargo build --manifest-path "$root/Cargo.toml" -p my-ide --release
+target=
+package=
+install=
+while [ $# -gt 0 ]; do
+	case $1 in
+	--target) target=$2 && shift ;;
+	--package) package=1 ;;
+	--install) install=1 ;;
+	*) echo "Unknown option: $1" >&2 && exit 2 ;;
+	esac
+	shift
+done
+build="$root/target/${target:+$target/}release"
+app="$build/bundle/IDE.app"
+
+cargo build --manifest-path "$root/Cargo.toml" -p my-ide --release ${target:+--target "$target"}
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$root/target/release/my-ide" "$app/Contents/MacOS/my-ide"
+cp "$build/my-ide" "$app/Contents/MacOS/my-ide"
 sed "s/@VERSION@/$version/g" "$desktop/bundle/Info.plist" > "$app/Contents/Info.plist"
 plutil -lint -s "$app/Contents/Info.plist"
 
@@ -33,16 +49,35 @@ codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 echo "Built $app ($version)"
 
-if [ "${1:-}" = "--install" ]; then
-	target=/Applications/IDE.app
-	if [ -e "$target" ]; then
-		existing=$(defaults read "$target/Contents/Info" CFBundleIdentifier 2>/dev/null || true)
+if [ -n "$package" ]; then
+	arch=${target%%-*}
+	files="$root/target/release/bundle/IDE_${version}_${arch:-$(uname -m)}"
+	mkdir -p "$(dirname "$files")"
+	COPYFILE_DISABLE=1 tar -czf "$files.app.tar.gz" -C "$build/bundle" IDE.app
+	work=$(mktemp -d)
+	ditto "$app" "$work/IDE.app"
+	ln -s /Applications "$work/Applications"
+	# This mounts the image for a moment, and fails when the system still scans it.
+	attempt=1
+	until hdiutil create -ov -volname IDE -srcfolder "$work" -format UDZO "$files.dmg" >/dev/null; do
+		[ $attempt -lt 5 ] || exit 1
+		attempt=$((attempt + 1))
+		sleep 10
+	done
+	rm -rf "$work"
+	echo "Packed $files.dmg and .app.tar.gz"
+fi
+
+if [ -n "$install" ]; then
+	installed=/Applications/IDE.app
+	if [ -e "$installed" ]; then
+		existing=$(defaults read "$installed/Contents/Info" CFBundleIdentifier 2>/dev/null || true)
 		if [ "$existing" != "$id" ]; then
-			echo "$target belongs to $existing, not $id; leaving it alone." >&2
+			echo "$installed belongs to $existing, not $id; leaving it alone." >&2
 			exit 1
 		fi
-		rm -rf "$target"
+		rm -rf "$installed"
 	fi
-	ditto "$app" "$target"
-	echo "Installed $target"
+	ditto "$app" "$installed"
+	echo "Installed $installed"
 fi

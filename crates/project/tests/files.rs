@@ -37,6 +37,29 @@ fn ignored_files() {
     assert_eq!(ignored, ["target"]);
 }
 
+#[cfg(unix)]
+#[test]
+fn links() {
+    let folder = repository(&[("AGENTS.md", ""), ("src/main.rs", "")]);
+    for (target, link) in [
+        ("AGENTS.md", "CLAUDE.md"),
+        ("src", "linked"),
+        ("missing", "broken"),
+    ] {
+        std::os::unix::fs::symlink(target, folder.path().join(link)).unwrap();
+    }
+    assert_eq!(
+        project::files(folder.path()),
+        ["AGENTS.md", "CLAUDE.md", "src/main.rs"]
+    );
+    let entries = project::entries(&folder.path().join("linked")).unwrap();
+    let names: Vec<_> = entries
+        .iter()
+        .map(|entry| (entry.name.as_str(), entry.is_ignored))
+        .collect();
+    assert_eq!(names, [("main.rs", false)]);
+}
+
 #[test]
 fn fuzzy_ranking() {
     let files = ["docs/workspace.md", "src/workspace/tree.rs", "src/tree.rs"].map(String::from);

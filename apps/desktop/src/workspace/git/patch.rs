@@ -2,12 +2,12 @@ use git::Commit;
 use gpui_kit::component::diff::{
     Diff, DiffChangeIndicator, DiffFile, DiffHunkSeparator, DiffMode, DiffState,
 };
-use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::*;
 
+use super::message::render_message;
 use crate::actions::{NextChange, PreviousChange, ToggleSplit};
 
-/// The way every patch is shown, also the next one to open.
 #[derive(Default)]
 struct Layout(DiffMode);
 
@@ -72,47 +72,8 @@ impl Patch {
     }
 }
 
-fn render_commit(commit: &Commit, cx: &App) -> Div {
-    let Commit {
-        id,
-        subject,
-        body,
-        refs,
-        author,
-        age,
-    } = commit;
-    let muted = cx.theme().muted_foreground;
-    let header = h_flex()
-        .h(px(44.0))
-        .gap_3()
-        .text_sm()
-        .child(div().truncate().child(subject.clone()))
-        .child(
-            div()
-                .flex_none()
-                .text_xs()
-                .text_color(muted)
-                .child(format!("{author}, {age}  {}  {refs}", &id[..8])),
-        );
-    let body = (!body.is_empty()).then(|| {
-        div()
-            .id("body")
-            .max_h(px(160.0))
-            .overflow_y_scroll()
-            .pb_4()
-            .text_sm()
-            .text_color(muted)
-            .child(body.clone())
-    });
-    v_flex()
-        .flex_none()
-        .px(px(20.0))
-        .child(header)
-        .children(body)
-}
-
 impl Render for Patch {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let commit = self.commit.as_ref();
         let diff = Diff::new(&self.files)
             .change_indicator(DiffChangeIndicator::Bars)
@@ -121,7 +82,7 @@ impl Render for Patch {
         v_flex()
             .size_full()
             .p_2()
-            .children(commit.map(|commit| render_commit(commit, cx).mt_neg_2()))
+            .children(commit.map(|commit| render_message(commit, self.files(cx), window, cx)))
             .child(div().flex_1().min_h_0().child(diff))
     }
 }

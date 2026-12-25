@@ -42,6 +42,7 @@ fn long_lines() {
     assert_eq!(&line.text[line.found.clone()], "needle");
     assert_eq!(&text[line.range.clone()], "needle");
     assert!(line.text.len() <= 240);
+    assert_eq!(line.found.start, 60);
     let line = &search("a针")[0].lines[0];
     assert_eq!((line.text.as_str(), line.found.clone()), ("a针", 0..4));
 }

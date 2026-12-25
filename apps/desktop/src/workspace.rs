@@ -1,4 +1,5 @@
 mod choices;
+mod dialog;
 mod file_icon;
 mod finder;
 mod folder;
@@ -17,8 +18,10 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, Sizable, TitleBar, WindowExt, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use self::choices::{Choice, choose};
@@ -36,8 +39,10 @@ pub struct Workspace {
 }
 
 pub struct Switched(pub PathBuf);
+pub struct Closed;
 
 impl EventEmitter<Switched> for Workspace {}
+impl EventEmitter<Closed> for Workspace {}
 
 impl Workspace {
     pub fn new(recent: Recent, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -56,6 +61,15 @@ impl Workspace {
             }
         })
         .detach();
+        // The keys go to what has the focus, which can be in a panel that is hidden.
+        cx.on_focus_lost(window, |this, window, cx| {
+            let shown = this.folders.last();
+            let focus = shown.map_or(this.focus.clone(), |folder| folder.focus_handle(cx));
+            window.focus(&focus, cx);
+            // GPUI does not draw for a focus that moves here.
+            window.defer(cx, |window, _| window.refresh());
+        })
+        .detach();
         Self {
             folders: Vec::new(),
             start,
@@ -68,11 +82,11 @@ impl Workspace {
         self.folders.is_empty()
     }
 
-    /// The folder open here that `path` is, or is a file of.
     pub fn owner(&self, path: &Path, cx: &App) -> Option<PathBuf> {
-        let mut roots = self.folders.iter().map(|folder| folder.read(cx).root());
-        let owner = roots.find(|root| path == *root || (path.is_file() && path.starts_with(root)));
-        owner.map(Path::to_path_buf)
+        let roots = self.folders.iter().map(|folder| folder.read(cx).root());
+        let owners = roots.filter(|root| path == *root || path.is_file() && path.starts_with(root));
+        // Of folders inside each other, the innermost sorts last.
+        owners.max().map(Path::to_path_buf)
     }
 
     pub fn unsaved(&self, cx: &App) -> usize {
@@ -131,16 +145,18 @@ impl Workspace {
                 return window.push_notification(error, cx);
             }
         };
-        let current = self.folders.last();
-        folders.retain(|folder| current.is_none_or(|it| it.read(cx).root() != folder));
+        let current = self.folders.last().map(|folder| folder.read(cx).root());
+        folders.sort_by_key(|folder| Some(&**folder) != current);
         let choices = folders.into_iter().map(|folder| Choice {
             name: recent::name(&folder).into(),
             note: recent::location(&folder).into(),
+            is_current: Some(&*folder) == current,
             value: Some(folder),
         });
         let open = Choice {
             name: "Open…".into(),
             note: "in its own window".into(),
+            is_current: false,
             value: None,
         };
         let choices = choices.chain([open]).collect();
@@ -159,6 +175,31 @@ fn title_bar() -> TitleBar {
     TitleBar::new().h(px(40.0)).bg(transparent_black())
 }
 
+/// Only macOS shows the menus of an application by itself.
+fn menu() -> Option<impl IntoElement> {
+    let button = Button::new("menu")
+        .icon(IconName::Menu)
+        .ghost()
+        .small()
+        .accessibility_label("Menu");
+    let button = button.dropdown_menu(|menu, window, cx| {
+        // Actions go to what has the focus now, which then has it again.
+        let menu = menu.when_some(window.focused(cx), PopupMenu::action_context);
+        let sections = cx.get_menus().into_iter().flatten();
+        sections.fold(menu, |menu, section| {
+            menu.submenu(section.name, window, cx, move |menu, _, _| {
+                section.items.iter().fold(menu, |menu, item| match item {
+                    OwnedMenuItem::Action { name, action, .. } => {
+                        menu.menu(name.clone(), action.boxed_clone())
+                    }
+                    _ => menu.separator(),
+                })
+            })
+        })
+    });
+    (!cfg!(target_os = "macos")).then_some(button)
+}
+
 fn tool(
     id: &'static str,
     icon: IconName,
@@ -173,18 +214,6 @@ fn tool(
         .accessibility_label(tooltip)
         .tooltip_with_action(tooltip, action, None)
         .on_click(move |_, window, cx| window.dispatch_action(clicked.boxed_clone(), cx))
-}
-
-fn show_dialog<V: Render + Focusable>(view: Entity<V>, window: &mut Window, cx: &mut App) {
-    let focus = view.focus_handle(cx);
-    window.open_dialog(cx, move |dialog, _, _| {
-        dialog
-            .close_button(false)
-            .w(px(640.0))
-            .p_0()
-            .child(view.clone())
-    });
-    window.focus(&focus, cx);
 }
 
 impl Focusable for Workspace {
@@ -203,6 +232,7 @@ impl Render for Workspace {
         let view = v_flex()
             .size_full()
             .track_focus(&self.focus)
+            .on_action(cx.listener(|_, _: &CloseTab, _, cx| cx.emit(Closed)))
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().foreground);
         match self.folders.last() {
@@ -210,8 +240,7 @@ impl Render for Workspace {
                 .on_action(cx.listener(Self::show_projects))
                 .child(folder.clone()),
             None => view
-                .on_action(|_: &CloseTab, window, _| window.remove_window())
-                .child(title_bar())
+                .child(title_bar().children(menu()))
                 .child(div().flex_1().min_h_0().child(self.start.clone())),
         }
     }

@@ -6,6 +6,7 @@ use gpui_kit::component::{ActiveTheme, IndexPath, h_flex};
 use gpui_kit::*;
 use project::FileMatches;
 
+use super::dialog;
 use crate::editor::{Jump, Place};
 
 pub struct Places {
@@ -48,11 +49,8 @@ impl Render for Places {
                 cx.emit(Jump { path, place });
             }
         });
-        let command = Command::new(&self.state)
+        let command = dialog::list(&self.state, window, cx)
             .placeholder(self.title.clone())
-            .bordered(false)
-            .rounded(cx.theme().radius_lg)
-            .max_h(px(420.0))
             .on_confirm(move |index, window, cx| confirm(&index, window, cx));
         self.files.iter().map(group).fold(command, Command::group)
     }

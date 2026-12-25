@@ -13,7 +13,7 @@ use crate::workspace::tool;
 
 impl Folder {
     fn targets(&self, cx: &App) -> Vec<Target> {
-        let current = self.tabs.read(cx).current(cx);
+        let current = self.tabs.read(cx).editor(cx);
         let mut targets = current.map_or_else(Vec::new, |editor| editor.targets().to_vec());
         let others = self.project_targets.iter();
         let others = others.filter(|target| current.is_none_or(|it| it.path() != target.file));
@@ -47,6 +47,7 @@ impl Folder {
         let targets = self.targets(cx).into_iter().map(|target| Choice {
             name: target.name.clone().into(),
             note: target.command.join(" ").into(),
+            is_current: false,
             value: target,
         });
         choose("Run", targets.collect(), None, Self::run, window, cx);
@@ -74,7 +75,7 @@ impl Folder {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> PopupMenu {
-        let current = self.tabs.read(cx).current(cx).map(Editor::path);
+        let current = self.tabs.read(cx).editor(cx).map(Editor::path);
         let selected = self.target(cx);
         let is_selected = |target: &Target| {
             let selected = selected.as_ref();

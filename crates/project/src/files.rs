@@ -8,6 +8,16 @@ use nucleo_matcher::{Config, Matcher};
 
 use crate::walk;
 
+/// With `/` on Windows too, as in Git.
+pub fn relative(root: &Path, path: &Path) -> Option<String> {
+    let path = path.strip_prefix(root).ok()?.to_string_lossy();
+    Some(if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.into_owned()
+    })
+}
+
 pub fn files(root: &Path) -> Vec<String> {
     let (sender, files) = mpsc::channel();
     walk(root).build_parallel().run(|| {
@@ -15,9 +25,10 @@ pub fn files(root: &Path) -> Vec<String> {
         Box::new(move |entry| {
             // One unreadable folder must not hide the rest of the project.
             if let Ok(entry) = entry
-                && entry.file_type().is_some_and(|kind| kind.is_file())
-                && let Ok(path) = entry.path().strip_prefix(root)
-                && sender.send(path.to_string_lossy().into_owned()).is_err()
+                && let Some(kind) = entry.file_type()
+                && (kind.is_file() || kind.is_symlink() && entry.path().is_file())
+                && let Some(path) = relative(root, entry.path())
+                && sender.send(path).is_err()
             {
                 return WalkState::Quit;
             }

@@ -22,8 +22,10 @@ use super::git::{Changes, History, Patch};
 use super::output::Output;
 use super::tabs::{Shown, Tabs};
 use super::tree::FileTree;
-use super::{recent, title_bar, tool};
-use crate::actions::{CloseTab, GoToFile, GoToLine, SwitchProject, ToggleOutput, ToggleSidebar};
+use super::{menu, recent, title_bar, tool};
+use crate::actions::{
+    CloseTab, GoToFile, GoToLine, Reveal, SwitchProject, ToggleOutput, ToggleSidebar,
+};
 use crate::editor::{Followed, Jump, Saved};
 
 pub struct Folder {
@@ -66,7 +68,7 @@ impl Folder {
         })
         .detach();
         cx.subscribe_in(&tabs, window, |this, _, Followed(name), window, cx| {
-            let editor = this.tabs.read(cx).current(cx);
+            let editor = this.tabs.read(cx).editor(cx);
             let text = editor.map(|editor| editor.state().read(cx).text());
             if let Some(offset) = text.map(|text| text.position_to_offset(name)) {
                 this.look_up(offset, Reference::declarations, window, cx);
@@ -164,6 +166,7 @@ impl Folder {
 
     fn close(&mut self, close: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         match self.page {
+            Page::Files if self.tabs.read(cx).path(cx).is_none() => cx.propagate(),
             Page::Files => self
                 .tabs
                 .update(cx, |tabs, cx| tabs.close_current(close, window, cx)),
@@ -200,6 +203,8 @@ impl Folder {
             .size_full()
             .child(
                 title_bar()
+                    .window_controls(false)
+                    .children(menu())
                     // The bar grows with what is in it, so the name has to start from nothing.
                     .child(h_flex().flex_1().w_0().child(project))
                     .child(tools.child(search).child(sidebar_toggle())),
@@ -214,9 +219,9 @@ impl Folder {
         title_bar()
             .map(|bar| match self.sidebar_shown {
                 true => bar.pl_2(),
-                false => bar.child(sidebar_toggle()),
+                false => bar.children(menu()).child(sidebar_toggle()),
             })
-            .child(h_flex().flex_1().min_w_0().h_full().child(tabs))
+            .child(h_flex().flex_1().w_0().h_full().child(tabs))
             .child(self.render_run(cx))
     }
 
@@ -297,6 +302,9 @@ impl Render for Folder {
             .on_action(window.listener_for(&self.tabs, Tabs::save))
             .on_action(window.listener_for(&self.tabs, Tabs::toggle_source))
             .on_action(cx.listener(Self::close))
+            .on_action(cx.listener(|this, _: &Reveal, _, cx| {
+                cx.reveal_path(this.tabs.read(cx).path(cx).unwrap_or(&this.root))
+            }))
             .on_action(window.listener_for(&self.tabs, Tabs::next))
             .on_action(window.listener_for(&self.tabs, Tabs::previous))
             .on_action(window.listener_for(&self.tabs, Tabs::go_back))

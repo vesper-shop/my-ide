@@ -18,7 +18,6 @@ pub struct Change {
     pub(crate) is_tracked: bool,
 }
 
-/// What Git has stopped in the middle of because of conflicts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     Merge,
@@ -78,7 +77,8 @@ impl Status {
             match mark {
                 "#" => status.parse_header(rest)?,
                 "?" => status.changes.push(Change {
-                    path: rest.into(),
+                    // Only a repository inside this one is listed as a folder.
+                    path: rest.trim_end_matches('/').into(),
                     kind: Kind::Added,
                     is_tracked: false,
                 }),
@@ -89,6 +89,11 @@ impl Status {
                 }),
                 _ => {}
             }
+        }
+        // Git counts no commits while the remote branch is missing.
+        let mut records = text.split_terminator('\0');
+        if !records.any(|record| record.starts_with("# branch.ab ")) {
+            status.upstream = None;
         }
         status.changes.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(status)
