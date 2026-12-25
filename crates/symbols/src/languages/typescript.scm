@@ -1,0 +1,38 @@
+(function_declaration name: (identifier) @declaration)
+(generator_function_declaration name: (identifier) @declaration)
+(function_signature name: (identifier) @declaration)
+(class_declaration name: (type_identifier) @declaration)
+(abstract_class_declaration name: (type_identifier) @declaration)
+(method_definition name: (property_identifier) @declaration)
+(method_signature name: (property_identifier) @declaration)
+(abstract_method_signature name: (property_identifier) @declaration)
+(public_field_definition name: (property_identifier) @declaration)
+(property_signature name: (property_identifier) @declaration)
+(interface_declaration name: (type_identifier) @declaration)
+(type_alias_declaration name: (type_identifier) @declaration)
+(enum_declaration name: (identifier) @declaration)
+(enum_body name: (property_identifier) @declaration)
+(enum_assignment name: (property_identifier) @declaration)
+(internal_module name: (identifier) @declaration)
+
+[
+  (function_declaration)
+  (function_expression)
+  (generator_function_declaration)
+  (generator_function)
+  (arrow_function)
+  (method_definition)
+] @scope
+(variable_declarator name: (identifier) @variable)
+(required_parameter pattern: (identifier) @variable)
+(optional_parameter pattern: (identifier) @variable)
+(arrow_function parameter: (identifier) @variable)
+(for_in_statement left: (identifier) @variable)
+(catch_clause parameter: (identifier) @variable)
+(array_pattern (identifier) @variable)
+(rest_pattern (identifier) @variable)
+(assignment_pattern left: (identifier) @variable)
+(pair_pattern value: (identifier) @variable)
+(shorthand_property_identifier_pattern) @variable
+
+(property_identifier) @member

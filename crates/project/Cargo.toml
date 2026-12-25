@@ -1,0 +1,13 @@
+[package]
+name = "project"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ignore.workspace = true
+nucleo-matcher.workspace = true
+regex.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

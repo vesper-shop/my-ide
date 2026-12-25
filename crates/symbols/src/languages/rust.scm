@@ -1,0 +1,33 @@
+(function_item name: (identifier) @declaration)
+(function_signature_item name: (identifier) @declaration)
+(struct_item name: (type_identifier) @declaration)
+(union_item name: (type_identifier) @declaration)
+(enum_item name: (type_identifier) @declaration)
+(enum_variant name: (identifier) @declaration)
+(trait_item name: (type_identifier) @declaration)
+(type_item name: (type_identifier) @declaration)
+(associated_type name: (type_identifier) @declaration)
+(field_declaration name: (field_identifier) @declaration)
+(const_item name: (identifier) @declaration)
+(static_item name: (identifier) @declaration)
+(macro_definition name: (identifier) @declaration)
+(mod_item name: (identifier) @declaration body: (_))
+
+[(function_item) (closure_expression)] @scope
+[(let_declaration) (let_condition)] @binding
+(let_declaration pattern: (identifier) @variable)
+(let_condition pattern: (identifier) @variable)
+(for_expression pattern: (identifier) @variable)
+(parameter pattern: (identifier) @variable)
+(closure_parameters (identifier) @variable)
+(match_pattern (identifier) @variable)
+(tuple_pattern (identifier) @variable)
+(tuple_struct_pattern type: (_) (identifier) @variable)
+(slice_pattern (identifier) @variable)
+(ref_pattern (identifier) @variable)
+(mut_pattern (identifier) @variable)
+(captured_pattern . (identifier) @variable)
+(field_pattern name: (shorthand_field_identifier) @variable)
+(field_pattern pattern: (identifier) @variable)
+
+(field_identifier) @member

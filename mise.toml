@@ -1,0 +1,29 @@
+[tools]
+rust = { version = "latest", components = "clippy,rustfmt" }
+
+[tasks.dev]
+description = "Run the app (args: folder or files)"
+run = "cargo run -p my-ide --release --"
+
+[tasks.bundle]
+description = "Build IDE.app into target/release/bundle (args: --install)"
+run = "scripts/bundle-macos.sh"
+
+[tasks.lint]
+description = "Check formatting and run Clippy"
+run = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --workspace --all-targets --all-features -- -D warnings",
+]
+
+[tasks.test]
+description = "Unit tests, and UI tests in a headless window"
+run = "cargo test --workspace --all-targets"
+
+[tasks.e2e]
+description = "Drive the built app in real windows (needs a desktop session)"
+run = "cargo test -p my-ide --features driver --test e2e"
+
+[tasks.check]
+description = "What CI runs: lint and test"
+depends = ["lint", "test"]
